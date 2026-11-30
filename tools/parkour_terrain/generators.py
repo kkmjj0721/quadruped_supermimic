@@ -1,5 +1,5 @@
 # Copyright (c) 2026-2027 zh
-"""内容：保留来源随机流的六类离线地形生成器。
+"""内容：保留来源随机流的五类离线地形生成器。
 
 来源：LocoLab@37e567d，许可证见 LICENSE_LocoLab。
 """
@@ -12,13 +12,11 @@ import numpy as np
 import trimesh
 
 from .primitives import (
-    height_field_to_mesh,
     make_border,
     make_plane,
     mesh_pyramid_stairs_base,
 )
 from .roughness import (
-    _finalize_height_field,
     generate_roughness_height_field,
     sample_height_field,
     should_apply_roughness,
@@ -498,7 +496,7 @@ def apply_mesh_surface_details(meshes, origin, cfg, difficulty):
     return apply_mesh_roughness(meshes, origin, cfg, difficulty)
 
 
-# ---------- 金字塔阶梯与高度场 ----------
+# ---------- 金字塔阶梯 ----------
 
 
 def mesh_pyramid_stairs_terrain(difficulty, cfg):
@@ -508,47 +506,3 @@ def mesh_pyramid_stairs_terrain(difficulty, cfg):
     resolved.platform_width = cfg.center_platform_width
     meshes, origin = mesh_pyramid_stairs_base(difficulty, resolved)
     return apply_mesh_surface_details(meshes, origin, cfg, difficulty)
-
-
-def _pack_height_field(height_field, cfg, height):
-    origin = np.array(
-        (
-            (height_field.shape[0] - 1) * cfg.horizontal_scale / 2,
-            (height_field.shape[1] - 1) * cfg.horizontal_scale / 2,
-            float(height) * cfg.vertical_scale,
-        )
-    )
-    return height_field, origin
-
-
-@height_field_to_mesh
-def pyramid_sloped_rough_terrain(difficulty, cfg):
-    if cfg.inverted:
-        slope = -cfg.slope_range[0] - difficulty * (cfg.slope_range[1] - cfg.slope_range[0])
-    else:
-        slope = cfg.slope_range[0] + difficulty * (cfg.slope_range[1] - cfg.slope_range[0])
-    width_pixels = int(cfg.size[0] / cfg.horizontal_scale)
-    length_pixels = int(cfg.size[1] / cfg.horizontal_scale)
-    height_max = int(slope * cfg.size[0] / 2 / cfg.vertical_scale)
-    center_x = int(width_pixels / 2)
-    center_y = int(length_pixels / 2)
-    x = np.arange(0, width_pixels)
-    y = np.arange(0, length_pixels)
-    xx, yy = np.meshgrid(x, y, sparse=True)
-    xx = (center_x - np.abs(center_x - xx)) / center_x
-    yy = (center_y - np.abs(center_y - yy)) / center_y
-    xx = xx.reshape(width_pixels, 1)
-    yy = yy.reshape(1, length_pixels)
-    hf_raw = np.zeros((width_pixels, length_pixels))
-    hf_raw = height_max * xx * yy
-    center_platform_width = int(cfg.center_platform_width / cfg.horizontal_scale / 2)
-    x_pf = width_pixels // 2 - center_platform_width
-    y_pf = length_pixels // 2 - center_platform_width
-    z_pf = hf_raw[x_pf, y_pf]
-    hf_raw = np.clip(hf_raw, min(0, z_pf), max(0, z_pf))
-    hf_raw = _finalize_height_field(cfg, hf_raw, difficulty)
-    return _pack_height_field(np.rint(hf_raw).astype(np.int16), cfg, _center_height(hf_raw))
-
-
-def _center_height(height_field):
-    return int(np.rint(height_field[height_field.shape[0] // 2, height_field.shape[1] // 2]))

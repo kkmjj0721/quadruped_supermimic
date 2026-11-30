@@ -8,9 +8,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-from functools import wraps
-
 import numpy as np
 import scipy.spatial.transform as tf
 import trimesh
@@ -199,27 +196,6 @@ def convert_height_field_to_mesh(height_field, horizontal_scale, vertical_scale,
 def mesh_pyramid_stairs_base(difficulty, cfg):
     function = inverted_pyramid_stairs_terrain if cfg.inverted else pyramid_stairs_terrain
     return function(difficulty, cfg)
-
-
-def height_field_to_mesh(function):
-    @wraps(function)
-    def wrapped(difficulty, cfg):
-        width, length = (int(size / cfg.horizontal_scale) + 1 for size in cfg.size)
-        border = int(cfg.border_width / cfg.horizontal_scale) + 1
-        heights = np.zeros((width, length), dtype=np.int16)
-        inner = deepcopy(cfg)
-        inner.size = ((width - 2 * border) * cfg.horizontal_scale, (length - 2 * border) * cfg.horizontal_scale)
-        samples, origin = function(difficulty, inner)
-        heights[border:-border, border:-border] = samples
-        origin[:2] += border * cfg.horizontal_scale
-        vertices, triangles = convert_height_field_to_mesh(
-            heights, cfg.horizontal_scale, cfg.vertical_scale, cfg.slope_threshold
-        )
-        mesh = trimesh.Trimesh(vertices=vertices, faces=triangles)
-        mesh.metadata["source_height_field"] = heights
-        return [mesh], origin
-
-    return wrapped
 
 
 def to_discrete_units(value, scale):

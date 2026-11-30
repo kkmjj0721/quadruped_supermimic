@@ -1,19 +1,21 @@
 # Copyright (c) 2026-2027 zh
-"""内容：集中声明当前 Parkour 十族地形参数与锐边裁剪区。"""
+"""内容：集中声明当前 Parkour 九族地形参数与锐边裁剪区。"""
 
 from types import SimpleNamespace
 
 from . import generators
+from .stepping_stones import mesh_stepping_stones_terrain
 
 CROPS = {
     "gap": ((-3.9, 3.9), (-2.0, 2.0), (-0.5, 0.5)),
     "climb": ((-3.9, 3.9), (-3.9, 3.9), (0.1, 1.0)),
     "stairs_inv_high_straight": ((-3.9, 3.9), (-1.5, 1.5), (-0.1, 2.5)),
+    "stepping_stones": ((-4., 4.), (-4., 4.), (-0.11, 0.11)),
 }
 
 
 def parkour_terrain_cfg():
-    """采用 PROOF ae910b8 参数并移除离散障碍，保留其余地形的相对权重。"""
+    """保留当前八族参数，末尾追加TGI等平台宽方桩带。"""
     return SimpleNamespace(
         size=(8.0, 8.0),
         border_width=20.0,
@@ -21,6 +23,9 @@ def parkour_terrain_cfg():
         horizontal_scale=0.1,
         vertical_scale=0.01,
         slope_threshold=0.75,
+        column_overrides={
+            "gap": ({}, {"island_height_offset_range": (-0.15, 0.15)}),
+        },
         sub_terrains={
             "stairs_30": SimpleNamespace(
                 function=generators.mesh_pyramid_stairs_terrain,
@@ -64,42 +69,6 @@ def parkour_terrain_cfg():
                 stair_height_range=(0.08, 0.2),
                 stair_width=0.3,
                 size=(8.0, 8.0),
-                slope_threshold=0.75,
-            ),
-            "slope": SimpleNamespace(
-                function=generators.pyramid_sloped_rough_terrain,
-                noise_range=(-0.08, 0.08),
-                noise_step=0.01,
-                downsampled_scale=0.2,
-                roughness_type="random",
-                roughness_strengths=(0.4, 0.7, 1.0),
-                apply_roughness=0.8,
-                center_platform_width=2.0,
-                inverted=False,
-                proportion=0.05,
-                slope_range=(0.0, 0.45),
-                border_width=0.1,
-                size=(8.0, 8.0),
-                horizontal_scale=0.1,
-                vertical_scale=0.01,
-                slope_threshold=0.75,
-            ),
-            "slope_inv": SimpleNamespace(
-                function=generators.pyramid_sloped_rough_terrain,
-                noise_range=(-0.08, 0.08),
-                noise_step=0.01,
-                downsampled_scale=0.2,
-                roughness_type="random",
-                roughness_strengths=(0.4, 0.7, 1.0),
-                apply_roughness=0.8,
-                center_platform_width=3.0,
-                inverted=True,
-                proportion=0.05,
-                slope_range=(0.0, 0.45),
-                border_width=0.1,
-                size=(8.0, 8.0),
-                horizontal_scale=0.1,
-                vertical_scale=0.01,
                 slope_threshold=0.75,
             ),
             "stairs_30_straight": SimpleNamespace(
@@ -146,7 +115,7 @@ def parkour_terrain_cfg():
                 vertical_scale=0.01,
                 wall_height_noise_range=(-0.05, 0.05),
                 apply_edge_half_wall=0.5,
-                proportion=0.05,
+                proportion=0.1,
                 wall_height_range=(0.2, 0.45),
                 wall_width_range=(0.2, 0.4),
                 wall_length_range=(6.0, 7.0),
@@ -217,6 +186,18 @@ def parkour_terrain_cfg():
                 horizontal_scale=0.1,
                 vertical_scale=0.01,
                 slope_threshold=0.75,
+            ),
+            "stepping_stones": SimpleNamespace(
+                function=mesh_stepping_stones_terrain,
+                proportion=0.05,
+                num_levels=10,
+                platform_width=2.0,
+                stone_size_range=(0.92, 0.20),
+                gap_range=(0.08, 0.26),
+                shift_range=(0.036, 0.118),
+                height_range=(0.01, 0.10),
+                floor_depth_range=(0.35, 1.5),
+                virtual_share=0.5,
             ),
         },
     )

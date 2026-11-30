@@ -53,7 +53,7 @@ class Go2ReferenceTaskModel:
         self.dynamics = ResidualDynamics(self.dt, cfg.control.decimation)
         self.kinematics = Go2Kinematics(device=self.device)
         if self.parkour:
-            self.gap_family_index = PARKOUR_FAMILIES.index("gap")
+            self.pit_family = torch.tensor([name in ("gap", "stepping_stones") for name in PARKOUR_FAMILIES], device=self.device)
             self.special_family = torch.tensor([name in SPECIAL_FAMILIES for name in PARKOUR_FAMILIES], device=self.device)
             self.edge_family = torch.tensor([name in EDGE_FAMILIES for name in PARKOUR_FAMILIES], device=self.device)
             axis = self.default_joint_pos.new_tensor((-.01, .01))
@@ -362,8 +362,8 @@ class Go2ReferenceTaskModel:
         failure = ((state.physical[:, 3] > -math.cos(self.cfg.reward.fall_angle))
                    | (state.physical[:, BASE_CONTACT_FORCE].squeeze(-1) > self.cfg.reward.base_contact_threshold))
         if self.parkour:
-            gap, margin = self._gap_pit_status(state)
-            failure = failure | (gap & (margin < 0))
+            pit, margin = self._pit_status(state)
+            failure = failure | (pit & (margin < 0))
         return failure
 
     def terminal_event_label(self, result) -> Tensor:
@@ -371,18 +371,18 @@ class Go2ReferenceTaskModel:
         return (result.final_state.physical[:, BASE_CONTACT_FORCE].squeeze(-1)
                 > self.cfg.reward.base_contact_threshold).float()
 
-    def _gap_pit_status(self, state: TaskState):
-        gap = state.context[:, CONTEXT_TERRAIN_FAMILY] == self.gap_family_index
+    def _pit_status(self, state: TaskState):
+        pit = self.pit_family[state.context[:, CONTEXT_TERRAIN_FAMILY].long()]
         margin = self.world_position(state)[:, 2] - state.context[:, CONTEXT_ORIGIN][:, 2] + self.cfg.reward.gap_pit_depth_m
-        return gap, margin
+        return pit, margin
 
     def imagined_failure(self, predicted: TaskState, event_probability: Tensor) -> Tensor:
-        """倾角与独立接触头概率并集；Parkour额外并入温和gap深度失败。"""
+        """倾角与独立接触头概率并集；沟壑和梅花桩另并入掉坑失败。"""
         tilt = torch.acos((-predicted.physical[:, 3]).clamp(-1 + 1e-4, 1 - 1e-4))
         orientation = torch.sigmoid((tilt - self.cfg.reward.fall_angle) / math.radians(self.cfg.reward.fall_softness_deg))
         failure = 1 - (1 - orientation) * (1 - event_probability)
         if self.parkour:
-            gap, margin = self._gap_pit_status(predicted)
-            pit_probability = torch.where(gap, torch.sigmoid(-margin / self.cfg.reward.gap_pit_softness_m), 0.)
-            failure = torch.where(gap, 1 - (1 - failure) * (1 - pit_probability), failure)
+            pit, margin = self._pit_status(predicted)
+            pit_probability = torch.where(pit, torch.sigmoid(-margin / self.cfg.reward.gap_pit_softness_m), 0.)
+            failure = torch.where(pit, 1 - (1 - failure) * (1 - pit_probability), failure)
         return failure

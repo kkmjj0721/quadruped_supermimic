@@ -1,5 +1,5 @@
 # Copyright (c) 2026-2027 zh
-"""内容：组合去除离散障碍的 PROOF 二阶段 Parkour 地形、命令、奖励与域随机化配置。"""
+"""内容：组合去除离散障碍与金字塔坡的 PROOF 二阶段 Parkour 配置。"""
 
 from math import pi
 

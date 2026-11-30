@@ -88,9 +88,3 @@ def roughness_strength(cfg, difficulty):
 
 def should_apply_roughness(cfg):
     return cfg.apply_roughness >= 1.0 or (cfg.apply_roughness > 0.0 and np.random.random() < cfg.apply_roughness)
-
-
-def _finalize_height_field(cfg, hf_raw, difficulty):
-    if should_apply_roughness(cfg):
-        hf_raw += generate_roughness_height_field(cfg, difficulty, hf_raw.shape)
-    return hf_raw

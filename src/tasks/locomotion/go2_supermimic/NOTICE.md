@@ -16,7 +16,7 @@
 | 默认站姿 | 本项目集中配置（上游参考PROOF `assets/unitree.py::UNITREE_GO2_D435_CFG`） | 本轮保留项目站姿base z=.3、thigh=.9、calf=-1.8、hip左右±.1，未采用上游高站姿；PD及动作尺度不变 |
 | `mdp/reference_kinematics.py` | 当前Go2 MJCF及原有BlinkMimic FK | 足高按各足yaw方向的四个±0.015m点平均地面；射线起点的+20m不进入高度。想象的last时长／首次落地是接触概率连续代理，真实端读取原生传感器 |
 | `mdp/terrains.py` | 原Ri-5036 HIM地形与PROOF `utils/terrains/terrains_cfg.py` | 保留原十类并末尾追加正反光滑金字塔坡，梯度0–0.45、平台2/3m；使用MjLab原生高度场，不复制作者额外roughness。课程保持原六级，整图居中引起原块y坐标平移-8m，局部几何不变 |
-| 终止 | PROOF `mdp_cfg/terminations_cfg.py` | 倾角>1.5rad、base历史净力>5N为失败；20s超时与核心边界外4m为truncation。想象倾角软失败保留现有SuperMimic，独立T1a事件头用真实base接触标签训练，想象以其概率并入倾角失败。Parkour的gap在世界base高度低于起跳台面0.25m时另行硬终止，并以0.05m温度加入想象软失败；非gap保持原口径 |
+| 终止 | PROOF `mdp_cfg/terminations_cfg.py` | 倾角>1.5rad、base历史净力>5N为失败；20s超时与核心边界外4m为truncation。想象倾角软失败保留现有SuperMimic，独立T1a事件头用真实base接触标签训练，想象以其概率并入倾角失败。Parkour的gap与stepping_stones在世界base高度低于起跳台面0.25m时另行硬终止，并以0.05m温度加入想象软失败；其余族保持原口径 |
 
 Go2资产、执行器PD、动作尺度、物理随机化、命令采样、行走表现课程及SuperMimic训练预算沿用本项目。参考实现为IsaacLab3／PhysX，本项目为MjLab1.6／MuJoCo；不将代码对拍或短时训练当作作者性能复现或真机验证。原资产与FK来源说明、`LICENSE_blinkmimic`保持原归属。
 
@@ -31,6 +31,8 @@ Go2资产、执行器PD、动作尺度、物理随机化、命令采样、行走
 
 `mdp/parkour.py`、`parkour_terrains.py`、二阶段命令、课程和奖励，以及 `src/config/go2/go2_parkour_config.py` 对齐同一 `proof-loco@ae910b8` 的 Parkour 配方，实际启用 23 项；普通阶段的三个附加奖励在二阶段停用。离线几何、粗糙度和锐边源于 [LocoLab@37e567d](https://github.com/syw-robotics/LocoLab/tree/37e567d81ec0198a8984b5c5650cd4489d3a56d3)，纯几何原语源于 IsaacLab v2.3.0，代码和 BSD 许可位于 `tools/parkour_terrain/`。运行时仅读取打包资产，无 IsaacLab 依赖。
 
-按用户要求，训练与离线构建统一使用当前十族地形，移除离散障碍并按剩余相对权重重新分配二十列，其余参数保持来源值。标准资产 `proof_parkour_17.npz` 已替换为当前地图，旧十一族预设及离散障碍生成器已删除；规范族号保持原定义，删除启用地形不重排回放中的族号。
+按用户要求，训练与离线构建统一使用当前九族地形与十级难度，移除离散障碍及金字塔上、下坡，默认布局为十行二十列；跨栏权重加倍，由一列增加为两列，其余地形列数不变。沟壑六列中后三列的岛屿高度偏移由±5cm改为±15cm（相对中央平台），其余几何参数保持来源值。标准资产 `proof_parkour_17.npz` 已替换为当前地图，旧预设、离散障碍及金字塔坡生成器已删除；原有规范族号不重排，新增stepping_stones追加在末尾。
+
+梅花桩离线实现 `tools/parkour_terrain/stepping_stones.py` 改编自 [terrain-grounded-imagination@a64911f](https://github.com/leggedrobotics/terrain-grounded-imagination/blob/a64911fea91848189f4863af8ae004c2e376836c/tgi_anymal/src/tgi_anymal/env/terrains.py#L15-L88)，原版权2026 ETH Zurich，MIT许可副本见 `tools/parkour_terrain/LICENSE_TGI`。保留ANYmal方桩十级参数及实底／虚拟底采样，按用户要求只留下与出生平台等宽的直线多排桩带，并固定边排横向中心以保持完整方桩及带宽对齐。MuJoCo使用无碰撞显示盒体与显式高程元数据表示虚拟底，替代来源的深处标记盒；实体碰撞查询与感知高程分别验证。新列权重0.05，沿用gap的掉坑终止；来源ANYmal-D／IsaacLab3／Newton与本项目Go2／MuJoCo不同，不代表训练表现复现。
 
 质量／惯量及外力使用 MjLab 原生事件：肢体质量与惯量同比缩放，倍率在 [0.8,1.2] 对数均匀，区别于官方的均匀倍率；base 加减质量不同比缩放惯量；MuJoCo 无独立 restitution 参数，未构造对应项。模型输入仍为摩擦、质心和编码器偏置的 16 维仿真上下文，不新增质量、PD 或推搡输入。PD 力矩从实际每环境执行器参数恢复。上述为本项目适配差异，不代表与 PhysX 轨迹或训练效果等价。

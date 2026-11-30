@@ -21,6 +21,8 @@ def boundary_profile(asset, cell, axis, side):
     key = f"r{row}c{col}"
     strips = []
     for x0, y0, x1, y1, bottom, top, field_id in asset[key]:
+        if field_id == -2:
+            continue
         bounds = ((x0, x1), (y0, y1))
         if abs(bounds[axis][side] - side * asset["patch_size"][axis]) > 1e-06:
             continue
@@ -36,7 +38,7 @@ def boundary_profile(asset, cell, axis, side):
             continue
         assert np.ptp(rim[:, 2]) < 1e-5, "Source triangle rim is not level"
         strips.append((rim[:, 1 - axis].min(), rim[:, 1 - axis].max(), bottom, rim[:, 2].mean()))
-    return np.array(strips)
+    return np.array(strips).reshape(-1, 4)
 
 
 def close_seams(asset):
@@ -62,6 +64,9 @@ def close_seams(asset):
                         mid = (left + right) / 2
                         aa = a[(a[:, 0] <= mid) & (a[:, 1] >= mid)]
                         bb = b[(b[:, 0] <= mid) & (b[:, 1] >= mid)]
+                        # 虚拟坑底没有实体边界，空隙处不生成物理接缝。
+                        if len(aa) == 0 or len(bb) == 0:
+                            continue
                         za, zb = (aa[:, 3].max(), bb[:, 3].max())
                         if abs(za - zb) < 1e-05:
                             continue
@@ -142,7 +147,7 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
     weights = np.asarray([terrain_cfg.sub_terrains[name].proportion for name in names])
     columns = np.searchsorted(np.cumsum(weights / weights.sum()), np.arange(num_cols) / num_cols + 0.001)
     data = {
-        "format_version": np.array("proof_parkour_asset_v3"),
+        "format_version": np.array("proof_parkour_asset_v4"),
         "seed": np.array(seed),
         "num_rows": np.array(num_rows),
         "num_cols": np.array(num_cols),
@@ -150,6 +155,8 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
         "border_width": np.array(terrain_cfg.border_width, dtype=np.float64),
         "edge_radius": np.array(terrain_cfg.edge_radius, dtype=np.float64),
         "columns": np.asarray(names)[columns],
+        "column_variants": np.zeros(num_cols, dtype=np.int64),
+        "virtual_floor_heights": np.full((num_rows, num_cols), -np.inf),
     }
     probe_rng = np.random.default_rng(722)
     # 官方基线沿用历史非整数分米探针；坐标不消费地形生成随机流。
@@ -160,6 +167,7 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
     else:
         probe_xy = np.column_stack([probe_rng.choice(nodes[nodes % 5 != 0], size=32) * 0.02 for nodes in probe_nodes])
     reference_z = np.empty((num_rows, num_cols, len(probe_xy)))
+    reference_collision_z = np.full_like(reference_z, -np.inf)
     origins = np.empty((num_rows, num_cols, 3))
     difficulties = np.empty((num_rows, num_cols))
     edge_meshes = []
@@ -167,7 +175,14 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
     for col, family_id in enumerate(columns):
         family = names[family_id]
         cfg = deepcopy(terrain_cfg.sub_terrains[family])
+        # 按同族列序均分参数变体，运行时仍使用原地形族号。
+        if family in terrain_cfg.column_overrides:
+            overrides = terrain_cfg.column_overrides[family]
+            index = np.count_nonzero(columns[:col] == family_id) * len(overrides) // np.count_nonzero(columns == family_id)
+            vars(cfg).update(overrides[index])
+            data["column_variants"][col] = index
         cfg.size = terrain_cfg.size
+        cfg.seed, cfg.column = seed, col
         cfg.horizontal_scale, cfg.vertical_scale = terrain_cfg.horizontal_scale, terrain_cfg.vertical_scale
         cfg.slope_threshold = terrain_cfg.slope_threshold
         for row in range(num_rows):
@@ -182,6 +197,11 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
             )
             assert len(ray_ids) == len(start), f"Missing reference ray hit at row {row}, column {col}"
             reference_z[row, col, ray_ids] = xyz[:, 2]
+            physical = trimesh.util.concatenate([mesh for mesh in meshes if "virtual_floor" not in mesh.metadata])
+            xyz, ray_ids, _ = physical.ray.intersects_location(
+                start, np.tile((0.0, 0.0, -1.0), (len(start), 1)), multiple_hits=False
+            )
+            reference_collision_z[row, col, ray_ids] = xyz[:, 2]
             key = f"r{row}c{col}"
             pieces, top_triangles, bottom_planes = [], [], []
             for mesh in meshes:
@@ -200,7 +220,9 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
                     rectangles = [((*lower[:2], *upper[:2]), heights, bottom)]
                 for bounds, heights, bottom in rectangles:
                     top = float(heights.max())
-                    field_id = -1
+                    field_id = -2 if "virtual_floor" in mesh.metadata else -1
+                    if field_id == -2:
+                        data["virtual_floor_heights"][row, col] = top
                     if np.ptp(heights) > 0:
                         field_id = len(pieces)
                         data[f"{key}f{field_id}"] = heights
@@ -222,5 +244,6 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
         edges = detect_edges(mesh)
     else:
         edges = np.empty((0, 2, 3), dtype=np.float32)
-    data.update(origins=origins, difficulties=difficulties, edges=edges, probe_xy=probe_xy, reference_z=reference_z)
+    data.update(origins=origins, difficulties=difficulties, edges=edges, probe_xy=probe_xy,
+                reference_z=reference_z, reference_collision_z=reference_collision_z)
     return data
