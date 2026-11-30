@@ -24,9 +24,26 @@ class ImaginedData:
     survivals: Tensor
 
 
+class RelativeActionGradClip(torch.autograd.Function):
+    """动作前向恒等；反向按行范数中位数裁剪，地板由完整想象批量决定。"""
+
+    @staticmethod
+    def forward(ctx, action, multiplier, floor):
+        ctx.multiplier, ctx.floor = multiplier, floor
+        return action
+
+    @staticmethod
+    def backward(ctx, gradient):
+        norms = gradient.norm(dim=-1)
+        threshold = ctx.multiplier * norms.median().clamp_min(ctx.floor)
+        scale = (threshold / (norms + 1e-8)).clamp_max(1.)
+        return gradient * scale.unsqueeze(-1), None, None
+
+
 class Imagination:
-    def __init__(self, task, actor, model, critic, config):
+    def __init__(self, task, actor, model, critic, event_head, config):
         self.task, self.actor, self.model, self.critic, self.config = task, actor, model, critic, config
+        self.event_head = event_head
         self.step = (compile_kernel(self._step, config.compile_backend, fallback_random=False, emulate_precision_casts=False)
                      if config.compile_imagination else self._step)
         self._return_kernel = (compile_kernel(self._lambda_returns, config.compile_backend)
@@ -35,11 +52,14 @@ class Imagination:
     def _step(self, state: TaskState, history: Tensor):
         heightmap = self.task.actor_heightmap(state)
         action = self.actor(history, heightmap, self.task.actor_mask(state))
+        action = RelativeActionGradClip.apply(action, self.config.action_grad_clip_multiplier,
+                                             1e-4 * (2048. / self.config.imag_batch))
         with torch.no_grad():
             features = self.task.privileged_from_heightmap(state, heightmap)
         inputs = self.task.model_input_from_heightmap(state, action, heightmap)
         predicted = self.model.predict_from_input(state, action, inputs)[0]
-        failure = self.task.soft_termination(predicted)
+        event_probability = self.event_head(self.model.input_norm(inputs)).sigmoid()
+        failure = self.task.imagined_failure(predicted, event_probability)
         reward = self.task.reward(state, action, predicted, failure)
         frame = self.task.observe(predicted, noisy=True)
         return predicted, append_history(history, frame), reward, failure, features

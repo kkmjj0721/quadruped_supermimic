@@ -97,7 +97,6 @@ class Go2TransitionAdapter:
         self.mask_eligible = torch.tensor(eligible, device=self.device)
         self.terrain_half_size = torch.tensor(
             (self.map.rows * self.map.size[0] / 2 + 4., self.map.cols * self.map.size[1] / 2 + 4.), device=self.device)
-        self.context_version = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self._state = None
         self._play_commands = None
         self.last_metrics = {}
@@ -180,7 +179,6 @@ class Go2TransitionAdapter:
         else:
             self._state.data[ids] = reset_state.data
         self.terrain_curriculum.reset(ids, self.robot.data.root_link_pos_w[ids, :2])
-        self.context_version[ids] += 1
         for values in self._episode_reward_sums.values():
             values[ids] = 0
 
@@ -226,7 +224,6 @@ class Go2TransitionAdapter:
     @torch.no_grad()
     def step(self, actions):
         before = self._state
-        versions = self.context_version.clone()
         _, _, _, raw_truncated, _ = self.raw_env.step(actions)
         physical = self.task.read_physical(self.raw_env)
         contact_sensor = self.raw_env.scene["feet_ground_contact"]
@@ -255,7 +252,7 @@ class Go2TransitionAdapter:
                                  command_stage_iteration=float(self.command_curriculum.iteration))
         self.last_metrics.update({f"terrain_level/{name}": self.terrain_curriculum.levels[rows].float().mean()
                                   for name, rows in self.terrain_family_rows.items()})
-        return EnvStep(final, self._state, reward, terminated, truncated, versions)
+        return EnvStep(final, self._state, reward, terminated, truncated)
 
     # ---------- 课程持久化与资源释放 ----------
 

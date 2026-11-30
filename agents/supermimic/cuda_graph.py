@@ -69,22 +69,20 @@ class CapturedUpdate:
 class CudaGraphLearner(Learner):
     """复用唯一学习实现，整轮采样与更新由runner捕获。"""
 
-    def __init__(self, task, actor, model, critic, config, execution=None):
+    def __init__(self, task, actor, model, critic, event_head, config, execution=None):
         self.device = next(model.parameters()).device
         self.graph_generation = 0
         self.model_graph_generation = 0
-        super().__init__(task, actor, model, critic, config, execution)
-        self.model_optimizer = self._make_optimizer("model", capturable=True)
-
-    def reset_policy_optimizers(self):
-        """护栏替换优化器后让runner重新捕获策略与价值更新。"""
+        super().__init__(task, actor, model, critic, event_head, config, execution)
         self.actor_optimizer = self._make_optimizer("actor", capturable=True)
         self.critic_optimizer = self._make_optimizer("critic", capturable=True)
-        self.graph_generation += 1
+        self.model_optimizer = self._make_optimizer("model", capturable=True)
+        self.event_optimizer = self._make_optimizer("event", capturable=True)
 
     def schedule(self, iteration: int):
         rates = [(group, group["lr"]) for optimizer in
-                 (self.actor_optimizer, self.model_optimizer, self.critic_optimizer) for group in optimizer.param_groups]
+                 (self.actor_optimizer, self.model_optimizer, self.critic_optimizer, self.event_optimizer)
+                 for group in optimizer.param_groups]
         super().schedule(iteration)
         for group, reference in rates:
             reference.fill_(group["lr"])
@@ -104,7 +102,7 @@ class CudaGraphLearner(Learner):
                 reference.copy_(torch.as_tensor(group["lr"], device=self.device))
                 group["lr"] = reference
         # 加载替换状态存储，按受影响优化器失效图地址。
-        if name == "model":
+        if name in ("model", "event"):
             self.model_graph_generation += 1
         else:
             self.graph_generation += 1

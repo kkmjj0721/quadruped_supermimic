@@ -1,5 +1,5 @@
 # Copyright (c) 2026-2027 zh
-"""内容：保存真实转移及带噪历史，支持单帧存储重建，并构造终止掩码与稀有事件归档。"""
+"""内容：保存真实转移、终态事件标签及带噪历史，以均匀FIFO采样窗口和想象起点。"""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class Seed:
 
 @dataclass
 class Window:
-    """批次优先；目标取下一slot，终止当步的reset后状态仅供参考稀有事件判定。"""
+    """批次优先；目标取下一slot，结束当步及其后不参加动力学监督。"""
 
     initial: TaskState
     actions: Tensor
@@ -34,13 +34,6 @@ class Window:
     def index(self, index):
         return Window(self.initial.index(index), self.actions[index], self.targets.index(index),
                       self.valid[index], self.terminated[index])
-
-    @staticmethod
-    def concatenate(windows):
-        initial = TaskState.from_flat(torch.cat([window.initial.data for window in windows]), windows[0].initial.widths)
-        targets = TaskState.from_flat(torch.cat([window.targets.data for window in windows]), windows[0].targets.widths)
-        return Window(initial, torch.cat([window.actions for window in windows]), targets,
-                      torch.cat([window.valid for window in windows]), torch.cat([window.terminated for window in windows]))
 
 
 class Replay:
@@ -63,6 +56,7 @@ class Replay:
             self.clock_device = torch.zeros_like(self.size_device)
         self.states = self._state_storage((capacity, num_envs))
         self.actions = torch.zeros(capacity, num_envs, spec.action_dim, device=device)
+        self.event_labels = torch.zeros(capacity, num_envs, device=device)
         if history_storage == "full":
             self.histories = torch.zeros(capacity, num_envs, spec.history_length, spec.observation_dim,
                                          device=device, dtype=torch.float16)
@@ -90,10 +84,11 @@ class Replay:
             self.next_history_depth.fill_(self.spec.history_length)
 
     @torch.no_grad()
-    def add(self, state: TaskState, history: Tensor, action: Tensor, result):
+    def add(self, state: TaskState, history: Tensor, action: Tensor, result, event_label: Tensor):
         slot = self.clock % self.capacity
         self.states.data[slot].copy_(state.data)
         self.actions[slot].copy_(action)
+        self.event_labels[slot].copy_(event_label)
         self.done[slot].copy_(result.terminated | result.truncated)
         self.terminated[slot].copy_(result.terminated)
         if self.history_storage == "full":
@@ -147,6 +142,12 @@ class Replay:
             history = self.observation_frames[frame_slots, rows[:, None]].float()
         return Seed(self.states.index((slots, rows)), history)
 
+    def sample_transitions(self, batch: int, *, device_indices=False):
+        """均匀采样全部已写入的一步转移，包含最新转移及原生终止转移。"""
+        rows, absolute = self._sample_positions(batch, 0, device_indices)
+        slots = absolute % self.capacity
+        return self.states.index((slots, rows)), self.actions[slots, rows], self.event_labels[slots, rows]
+
     def sample_windows(self, batch: int, horizon: int, *, device_indices=False) -> Window:
         rows, starts = self.sample_window_indices(batch, horizon, device_indices=device_indices)
         return self.gather_windows(rows, starts, horizon)
@@ -154,7 +155,7 @@ class Replay:
     def gather_windows(self, rows: Tensor, starts: Tensor, horizon: int) -> Window:
         """按给定TE索引读取完整窗口，保持next-slot目标和结束当步无效语义。"""
         if self.device.type == "cuda":
-            from .archive_kernels import gather_windows
+            from .replay_kernels import gather_windows
 
             return gather_windows(self, rows, starts, horizon)
         slots = (starts[:, None] + torch.arange(horizon, device=self.device)) % self.capacity
@@ -163,103 +164,3 @@ class Replay:
         return Window(self.states.index((starts, rows)), self.actions[slots, rows[:, None]],
                       self.states.index(((slots + 1) % self.capacity, rows[:, None])), valid,
                       self.terminated[slots, rows[:, None]])
-
-    def window_features(self, rows: Tensor, starts: Tensor, horizon: int, feature_indices: Tensor):
-        """只读取起点及H个next-slot的指定physical列，避免候选完整状态搬运。"""
-        slots = (starts[:, None] + torch.arange(horizon + 1, device=self.device)) % self.capacity
-        features = self.states.data[slots[:, :, None], rows[:, None, None], feature_indices[None, None, :]]
-        done = self.done[slots[:, :-1], rows[:, None]]
-        return features, (~done).cumprod(dim=1).bool()
-
-
-class WindowArchive:
-    """按精确掩码读取和归档；无效候选不搬运窗口，计数留在设备。"""
-
-    def __init__(self, capacity: int, device="cpu"):
-        self.capacity = capacity
-        self.size = torch.zeros((), dtype=torch.long, device=device)
-        self.clock = torch.zeros_like(self.size)
-        self.storage = None
-
-    def clear(self):
-        self.size.zero_()
-        self.clock.zero_()
-
-    def _allocate(self, state, actions, horizon, widths):
-        """首批候选分配固定容量，不读取设备上的有效数量。"""
-        self.storage = Window(
-            TaskState.from_flat(state.new_zeros(self.capacity, state.shape[-1]), widths),
-            actions.new_zeros(self.capacity, horizon, actions.shape[-1]),
-            TaskState.from_flat(state.new_zeros(self.capacity, horizon, state.shape[-1]), widths),
-            torch.zeros(self.capacity, horizon, dtype=torch.bool, device=state.device),
-            torch.zeros(self.capacity, horizon, dtype=torch.bool, device=state.device))
-        self.size, self.clock = self.size.to(state.device), self.clock.to(state.device)
-
-    def _accepted_indices(self, keep):
-        rank = keep.long().cumsum(0) - 1
-        accepted = keep & (rank < self.capacity)
-        return accepted, (self.clock + rank) % self.capacity
-
-    def _commit(self, accepted):
-        count = accepted.sum()
-        self.clock.add_(count)
-        self.size.add_(count).clamp_max_(self.capacity)
-
-    def _write_cpu(self, windows, indices):
-        self.storage.initial.data[indices] = windows.initial.data
-        self.storage.targets.data[indices] = windows.targets.data
-        self.storage.actions[indices] = windows.actions
-        self.storage.valid[indices] = windows.valid
-        self.storage.terminated[indices] = windows.terminated
-
-    @torch.no_grad()
-    def add(self, windows: Window, keep: Tensor | None = None):
-        candidates = windows.actions.shape[0]
-        device = windows.actions.device
-        if self.storage is None:
-            self._allocate(windows.initial.data, windows.actions, windows.actions.shape[1], windows.initial.widths)
-        keep = torch.ones(candidates, dtype=torch.bool, device=device) if keep is None else keep
-        accepted, indices = self._accepted_indices(keep)
-        if device.type == "cuda":
-            from .archive_kernels import write_windows
-
-            write_windows(self.storage, windows, accepted, indices)
-        else:
-            self._write_cpu(windows.index(accepted), indices[accepted])
-        self._commit(accepted)
-
-    @torch.no_grad()
-    def add_from_replay(self, replay: Replay, rows: Tensor, starts: Tensor, horizon: int, valid: Tensor, keep: Tensor):
-        """在精确keep掩码下直接从TE回放入库，不构造全部候选完整窗口。"""
-        if self.storage is None:
-            self._allocate(replay.states.data, replay.actions, horizon, replay.states.widths)
-        accepted, indices = self._accepted_indices(keep)
-        if replay.device.type == "cuda":
-            from .archive_kernels import write_from_replay
-
-            write_from_replay(self.storage, replay, rows, starts, horizon, valid, accepted, indices)
-        else:
-            selected = replay.gather_windows(rows[accepted], starts[accepted], horizon)
-            self._write_cpu(selected, indices[accepted])
-        self._commit(accepted)
-
-    def _sample_indices(self, batch):
-        # 设备上界避免提取size；FP64随机数量化误差远小于FP32，随机流不同于randint。
-        bound = self.size.clamp_min(1)
-        indices = (torch.rand(batch, dtype=torch.float64, device=self.size.device) * bound).long()
-        return indices.clamp_max(bound - 1)
-
-    def sample(self, batch: int) -> Window:
-        return self.storage.index(self._sample_indices(batch))
-
-    def sample_or_replay(self, replay: Replay, rows: Tensor, starts: Tensor, horizon: int, populated: Tensor) -> Window:
-        """沿用入库前占用快照和FP64抽样，设备上仅读取实际选中来源。"""
-        indices = self._sample_indices(rows.shape[0])
-        if replay.device.type == "cuda":
-            from .archive_kernels import gather_windows
-
-            window = self.storage
-            archive = (window.initial.data, window.actions, window.targets.data, window.valid,
-                       window.terminated, indices, populated)
-            return gather_windows(replay, rows, starts, horizon, archive)
-        return self.storage.index(indices) if bool(populated) else replay.gather_windows(rows, starts, horizon)

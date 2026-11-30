@@ -30,11 +30,11 @@ def reference_reward_terms(task, state, action, next_state, failure):
     foot_velocity = physical[:, FOOT_VELOCITY_XY].reshape(-1, 4, 2)
     foot_speed = foot_velocity.norm(dim=-1)
     foot_speed_squared = foot_velocity.square().sum(-1)
-    # 来源先截断限幅前PD力矩，再对24Nm软阈值和28.5Nm硬阈值追加惩罚。
+    # 先按来源裁剪限幅前PD力矩，再按实际执行器逐关节软／硬阈值追加惩罚。
     torque = physical[:, COMPUTED_TORQUE].abs().clamp(max=cfg.torque_clip)
     torque_squared = torque.square()
-    soft_excess = (torque - cfg.torque_soft_factor * cfg.torque_limit_nominal).clamp_min(0)
-    at_hard_limit = torque >= cfg.torque_hard_factor * cfg.torque_limit_nominal
+    soft_excess = (torque - cfg.torque_soft_factor * task.torque_limit_nominal).clamp_min(0)
+    at_hard_limit = torque >= cfg.torque_hard_factor * task.torque_limit_nominal
     torque_penalty = (torque_squared + cfg.torque_over_soft_scale * soft_excess.square()
                       + cfg.torque_over_hard_scale * torque_squared * at_hard_limit)
     last_air_time = next_state.memory[:, LAST_AIR_TIME]

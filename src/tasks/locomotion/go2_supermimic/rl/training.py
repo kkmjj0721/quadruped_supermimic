@@ -144,5 +144,5 @@ def launch_training(task_id: str, args: SuperMimicTrainConfig) -> Path:
         "entry_training_transitions_per_second": training_steps / entry_seconds,
         "runner_internal_seconds": runner.elapsed,
     }
-    (log_dir / "timing_summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    (log_dir / "timing_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return log_dir

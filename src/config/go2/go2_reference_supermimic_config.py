@@ -19,13 +19,11 @@ class Go2ReferenceCfg(BaseConfig):
         # ---------- 采集与回放 ----------
         replay_capacity: int = 1000
         collect_steps: float = 2.5  # 每轮平均真实控制步，2／3步交替。
-        wm_prioritized_frac: float = 0.25
-        wm_archive_frac: float = 0.25
-        archive_size: int = 100000
-        archive_keep_prob: float = 0.02
 
         # ---------- 世界模型与想象 ----------
         wm_hidden: tuple[int, ...] = (1024, 1024, 1024)
+        event_head_hidden: tuple[int, ...] = (256, 128)
+        action_grad_clip_multiplier: float = 5.0
         wm_window: int = 8
         wm_batch: int = 2048
         wm_updates: int = 5
@@ -50,7 +48,6 @@ class Go2ReferenceCfg(BaseConfig):
         wm_optimizer: str = "muon_adam"
         muon_weight_decay: float = 0.1
         warmup_iterations: int = 0
-        wm_rewarmup_iterations: int = 1500
         critic_warmup_iterations: int = 500
         actor_ramp_iterations: int = 1000
         lr_decay_iterations: int = 30000
@@ -64,11 +61,9 @@ class Go2ReferenceCfg(BaseConfig):
         action_noise: float = 0.3  # 采用本项目消融配方；标准差为动作缩放前单位，论文表A.5默认0.1。
         collect_det_frac: float = 0.25  # 各地形按比例分配无额外动作探索噪声的环境。
 
-        # ---------- 编译与回滚 ----------
+        # ---------- 编译 ----------
         compile_imagination: bool = True  # 编译想象单步、完整lambda-return与critic损失。
         compile_backend: str = "inductor"
-        collapse_falls: float = 3.0
-        collapse_interval: int = 50
 
     class env:
         """固定任务协议的维度、环境规模及回合预算。"""
@@ -271,7 +266,8 @@ class Go2ReferenceCfg(BaseConfig):
         foot_slip_command_threshold = 0.1  # main：命令平移模长加偏航绝对值超过阈值时启用。
         contact_force_threshold = 1.0
         stumble_ratio = 4.0
-        torque_limit_nominal = 30.0
+        gap_pit_depth_m = 0.25
+        gap_pit_softness_m = 0.05
         torque_soft_factor = 0.8
         torque_hard_factor = 0.95
         torque_over_soft_scale = 50.0

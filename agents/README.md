@@ -14,9 +14,9 @@
 | 高程编码 | `[64,32]→32`，隐藏层LayerNorm与ELU，输出tanh后乘回合级二值mask |
 | 动作 | 本体latent32＋归一化当前帧45＋高程latent32，共109维，经`[512,256,128]→12` |
 | critic | 80维干净特权状态＋162点地图＋43维任务记忆，经`[512,256,128]→1` |
-| 世界模型 | 346维输入，102维输出：97维物理残差／辅助量＋5维安全事件logit；奖励与失败由任务计算 |
+| 世界模型 | 350维输入，三个`Linear→LayerNorm→SiLU`隐藏层，102维输出：97维物理残差／辅助量＋5维安全事件logit；奖励与失败由任务计算 |
 
-外部本体历史保持逐帧布局；策略内部按观测项重排，与作者编码器输入一致。地图不加观测噪声、不堆叠历史、不存入压缩回放，按当前或记录状态从静态地形重算。普通粗糙地形每次reset有40%概率关闭高程latent；作者名单没有flat，平地家族保持mask=1。critic与世界模型始终看到干净地图。
+外部本体历史保持逐帧布局；策略内部按观测项重排，与作者编码器输入一致。地图不加观测噪声、不堆叠历史、不存入压缩回放，在监督与想象的当前预测位姿处从静态地形重算；世界模型另读取四足净空。普通粗糙地形每次reset有40%概率关闭高程latent；作者名单没有flat，平地家族保持mask=1。critic与世界模型始终看到干净地图。
 
 本体历史与critic完整输入采用作者累计总体方差归一化，分母为`std+0.01`；actor的高程与mask不归一化。两个编码器保留默认初始化，动作与价值主干各Linear采用gain=0.01的正交初始化。SuperMimic继续使用确定性想象动作、真实采集固定高斯探索与原优化排期。
 
@@ -24,7 +24,9 @@ Critic的43维任务记忆按main表达接触状态、腾空／支撑计时、�
 
 真实状态追加任意足绊脚与四条小腿接触的0/1标签；世界模型用未加类别权重的BCEWithLogits监督对应概率。物理量继续按原97维MSE训练。奖励直接读取事件字段：真实端保持官方硬事件计分，想象端使用概率计算期望惩罚，梯度穿过世界模型进入策略。这是本项目SuperMimic适配，不属于官方PPO中的事件预测机制，也不代表真实碰撞已得到改善。
 
-默认站姿对齐官方：机身初始高度0.4米，前腿大腿角0.8、后腿1.0、膝角−1.5弧度，髋角保持左+0.1／右−0.1。当前MuJoCo资产使用新关节角时，原0.29米初始高度会造成足端穿地，因此高度一并对齐；PD、动作尺度与重置偏移沿用本项目。
+真实回放采用纯均匀FIFO窗口；独立终止事件头使用包含最新步与终止步的一步均匀BCE监督。想象将倾角软失败与机身接触概率取并集，在动作输出后按行梯度范数的中位数裁剪；真实策略推理与部署接口保持原样。力矩软限额使用按实际执行器顺序读取的逐关节限额。
+
+默认站姿沿用本项目：机身初始高度0.3米，大腿角0.9、膝角−1.8弧度，髋角左+0.1／右−0.1；本轮未引入PROOF原版高站姿。PD、动作尺度与重置偏移保持原配置。
 
 ## 训练、续训与播放
 
@@ -39,13 +41,13 @@ uv run --no-sync python scripts/play.py Unitree-Go2-SuperMimic-Rough \
 
 训练保留编译、CUDA Graph、BF16、Muon＋Adam、想象／critic微批、frames压缩回放和设备指标汇总。相关CLI参数仍为`--wm-compile`、`--cuda-graph`、`--wm-bf16`、`--actor-bf16`、`--critic-bf16`、`--imag-microbatch`、`--critic-microbatch`、`--replay-history-storage`与`--metric-interval`。CPU执行时显式关闭三个BF16开关。完整参数通过入口`--help`查看。
 
-`--task-config`加载当前教师配置；`--resume`默认热启动，`--continue-run True`接续迭代号。检查点与同目录`task_config.json`共同描述任务；加载不再比较配置全量快照或任务哈希，权重仍严格加载。旧快照中的`control.velocity_limit`和`terrain.curriculum_iterations`已删除，加载前须移除这两个无效字段。当前格式为`supermimic_proof_teacher_v2`，状态151维，旧v1教师与MoE检查点均不兼容；不提供字段或权重兼容迁移。本轮事件与站姿版本需重新训练。
+`--task-config`加载当前教师配置；`--resume`默认热启动，`--continue-run True`接续迭代号。检查点与同目录`task_config.json`共同描述任务；加载不再比较配置全量快照或任务哈希，权重仍严格加载。当前训练格式为`supermimic_proof_teacher_v3`，状态151维；Actor、Critic、350维世界模型、独立终止事件头与四套优化器按新格式恢复。旧v2、v1教师与MoE检查点均不兼容，不提供字段或权重迁移。网络形状变化直接由严格加载报错；仅`--reset-critic True`显式重置价值网络并预热策略。
 
 任务名称包含`Unitree-Go2-SuperMimic-Flat/Rough/Parkour`。Rough 权重可在 Flat／Parkour 目标任务播放；目标任务决定地形，跨模式使用目标地图的课程初始化。当前Go2资产、关节顺序、PD、动作尺度、物理随机化、命令采样和地形课程沿用本项目；因此不声称与作者IsaacLab／PhysX轨迹等价。
 
 ## 二阶段 Parkour
 
-从普通粗糙地形权重热启动二阶段；Actor、Critic 和世界模型形状保持不变，任务上下文追加可回放的地形族号。默认使用去除离散障碍的十族地图 `src/assets/terrains/proof_parkour_17.npz`，保持 10 行 × 20 列，无 IsaacLab 运行依赖。
+从原生v3普通粗糙地形权重热启动二阶段；Actor、Critic、世界模型和独立终止事件头形状保持不变，任务上下文追加可回放的地形族号。默认使用去除离散障碍的十族地图 `src/assets/terrains/proof_parkour_17.npz`，保持 10 行 × 20 列，无 IsaacLab 运行依赖。
 
 ```bash
 .venv/bin/python tools/build_proof_parkour_terrain.py --seed 17
@@ -56,6 +58,8 @@ uv run --no-sync python scripts/play.py Unitree-Go2-SuperMimic-Rough \
 ```
 
 跨阶段 `--resume` 完整切换为官方 23 项二阶段奖励、按族命令、重置及随机化配置，继承来源算法和站姿；禁止跨阶段 `--continue-run True`，二阶段自身可续训。显式 `--task-config` 可使用普通地形配置，Parkour 入口会切换二阶段配方。`gap/climb/hurdle/stairs_inv_high_straight` 始终保留高程，其余普通地形以 40% 概率遮蔽；播放统一使用完整高程。日志位于实验目录下的 `parkour/`，按族记录课程等级。质量倍率采用 MjLab 原生对数均匀分布，MuJoCo 接触及质量／惯量映射差异见任务来源说明。
+
+Parkour的`gap`另启用温和掉坑终止：机身世界高度低于起跳台面0.25米时硬终止，想象以0.05米软温度并入失败概率。训练与播放共用该口径，与历史v2评估的提前终止含义不同。
 
 离线构建器只生成当前十族地形，默认输出与训练配置一致的资产路径；支持 `--seed 42 --num-rows 4 --num-cols 6 --output <资产路径>`。训练配置 `terrain.asset_path` 指向自定义资产后（相对路径以项目根目录为基准，也可指定绝对路径），运行时按资产元数据装配布局。参数与几何实现在 `tools/parkour_terrain/`。金字塔上、下阶梯各占两列，沟壑六列、攀爬四列，其余各一列。旧十一族地图已由当前地图替换，仅保留标准资产文件；已有快照若指向标准路径会直接读取当前地图，自定义资产路径仍按快照执行。
 

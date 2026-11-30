@@ -21,7 +21,7 @@ class ExecutionConfig:
     cuda_graph: bool = True  # CUDA捕获采样与更新，融合指标累计；CPU运行需显式关闭。
     detailed_timing: bool = False  # 图外记录阶段事件，原有计时指标保持原义。
     timing_interval: int = 1  # 详细计时的采样轮数间隔；首次使用和图准备轮强制记录。
-    metric_interval: int = 1  # 设备指标汇总及TensorBoard写入间隔；护栏和learn返回强制完成窗口。
+    metric_interval: int = 1  # 设备指标汇总及TensorBoard写入间隔；learn返回强制完成窗口。
     replay_history_storage: str = "frames"  # 默认只保存实际带噪单帧；full保留完整历史作显式对照。
     wm_bf16: bool = False  # 仅世界模型MLP使用CUDA BF16；监督和想象共享该边界。
     actor_bf16: bool = False  # 策略MLP使用CUDA BF16；潜变量融合与观测归一化保留FP32。
@@ -37,9 +37,9 @@ class SuperMimicConfig:
     # 每轮平均真实控制步；2.5对应UTD=0.4，循环累计后取整。
     collect_steps: float = 2.5
     warmup_iterations: int = 0
-    wm_rewarmup_iterations: int = 1500
     critic_warmup_iterations: int = 500
     wm_hidden: tuple[int, ...] = (1024, 1024, 1024)
+    event_head_hidden: tuple[int, ...] = (256, 128)
     wm_window: int = 8
     wm_batch: int = 2048
     wm_updates: int = 10
@@ -66,22 +66,18 @@ class SuperMimicConfig:
     critic_minibatches: int = 4
     grad_clip: float = 1.0
     grad_clip_element: float = 0.1
+    action_grad_clip_multiplier: float = 5.0
     compile_imagination: bool = True  # 想象单步、完整lambda-return及critic损失。
     compile_backend: str = "inductor"
     # 论文表A.5：仅真实采集时逐步逐维独立添加固定高斯噪声，单位为动作缩放前单位。
     action_noise: float = 0.1
     collect_det_frac: float = 0.0  # 无额外动作探索噪声的环境比例；机器人配方显式选择。
-    wm_prioritized_frac: float = 0.25
-    wm_archive_frac: float = 0.25
-    archive_size: int = 100000
-    archive_keep_prob: float = 0.02
-    collapse_falls: float = 3.0
-    collapse_interval: int = 50
     driver_frac: float = 0.25
     expert_frac: float = 0.0
     driver_fade: tuple[int, int] = (1_000_000_000, 1_000_000_000)
 
     def __post_init__(self):
-        for name in ("wm_hidden", "actor_hidden", "critic_hidden"):
+        for name in ("wm_hidden", "event_head_hidden", "actor_hidden", "critic_hidden",
+                     "prop_encoder_hidden", "height_encoder_hidden"):
             setattr(self, name, tuple(getattr(self, name)))
         self.driver_fade = tuple(self.driver_fade)

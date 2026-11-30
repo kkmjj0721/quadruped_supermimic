@@ -27,7 +27,7 @@ class AlgorithmSpec:
     semantic_id: str
     heightmap_dim: int
     history_length: int = 10
-    model_id: str = "supermimic_proof_teacher_v2"
+    model_id: str = "supermimic_proof_teacher_v3"
 
 
 @dataclass(init=False)
@@ -84,7 +84,6 @@ class EnvStep:
     reward: Tensor
     terminated: Tensor
     truncated: Tensor
-    context_version: Tensor
 
 
 def append_history(history: Tensor, observation: Tensor) -> Tensor:

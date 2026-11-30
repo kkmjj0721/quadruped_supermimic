@@ -14,6 +14,9 @@ from datetime import timedelta
 # 保留原始tag供已有分析工具读取，同时提供与PPO一致的常用面板分组。
 _SCALAR_GROUPS = {
     "wm_loss": "Loss/world_model",
+    "event_head_loss": "Loss/terminal_event",
+    "event_head_grad_norm": "Grad/terminal_event",
+    "event_head_learning_rate": "Loss/terminal_event_learning_rate",
     "critic_loss": "Loss/value",
     "control_loss": "Loss/control",
     "velocity_loss": "Loss/velocity_estimation",
@@ -63,6 +66,7 @@ def format_training_log(metrics: dict[str, int | float], *, num_envs: int, devic
         lines.append(row("Training phase", "world-model only"))
     for label, key, available in (
         ("Mean world model loss", "wm_loss", True),
+        ("Mean terminal event loss", "event_head_loss", True),
         ("Mean value loss", "critic_loss", control_available),
         ("Mean control loss", "control_loss", control_available),
         ("Mean velocity estimation loss", "velocity_loss", control_available),

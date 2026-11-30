@@ -1,6 +1,7 @@
 # Copyright (c) 2026-2027 zh
 """内容：用流内事件标记训练阶段，在日志边界之后读取已完成时间。"""
 
+from collections import defaultdict
 from contextlib import contextmanager
 import math
 import statistics
@@ -52,7 +53,7 @@ class TrainingTiming:
         self._events = {}
         self._samples, self._session = {}, {}
         self._iterations, self._seen_phases = [], set()
-        self._pending, self._indices = [], {}
+        self._pending, self._indices = [], defaultdict(int)
         self._deferred = []
         self._iteration = None
         self._sampled = False
@@ -68,7 +69,7 @@ class TrainingTiming:
         self._iteration, self._phase = iteration, phase
         self._setup = bool(setup or first_use)
         self._sampled = self._setup or iteration % self.interval == 0
-        self._pending, self._indices = [], {}
+        self._pending, self._indices = [], defaultdict(int)
         self._collected = False
 
     @contextmanager
@@ -77,7 +78,7 @@ class TrainingTiming:
         if not self.enabled or not self._sampled:
             yield
             return
-        index = self._indices.get(name, 0)
+        index = self._indices[name]
         self._indices[name] = index + 1
         events = None
         started = time.perf_counter()
@@ -99,10 +100,10 @@ class TrainingTiming:
             return {}
         sampled = len(self._deferred) + int(self._sampled)
         setups = sum(setup for _, setup, _ in self._deferred) + int(self._sampled and self._setup)
-        metrics = {"timing/detail/sampled": float(sampled > 0), "timing/detail/setup": float(setups > 0),
-                   "timing/detail/sampled_iterations": sampled, "timing/detail/setup_iterations": setups}
+        metrics = defaultdict(float, {"timing/detail/sampled": float(sampled > 0), "timing/detail/setup": float(setups > 0),
+                   "timing/detail/sampled_iterations": sampled, "timing/detail/setup_iterations": setups})
         if self._collected or (not self._sampled and not self._deferred):
-            return metrics
+            return dict(metrics)
         for phase, setup, pending in [*self._deferred, (self._phase, self._setup, self._pending)]:
             group = phase + ("/setup" if setup else "/steady")
             for name, host_seconds, events in pending:
@@ -111,11 +112,11 @@ class TrainingTiming:
                     values["cuda"] = events[0].elapsed_time(events[1]) / 1000
                 for clock, seconds in values.items():
                     key = f"timing/detail/{name}_{clock}_seconds"
-                    metrics[key] = metrics.get(key, 0.0) + seconds
+                    metrics[key] += seconds
                     self._samples.setdefault((group, name, clock), []).append(seconds)
         self._deferred.clear()
         self._collected = True
-        return metrics
+        return dict(metrics)
 
     def previous_metrics(self):
         """上一轮日志完成后才知道的时间带原轮号延后记录。"""

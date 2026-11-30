@@ -6,6 +6,7 @@ import math
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from .compilation import compile_kernel
 from .config import ExecutionConfig
@@ -37,22 +38,26 @@ def clip_gradients(parameters, norm: float, element: float | None = None):
 
 
 class Learner:
-    _counter_names = ("actor_updates", "model_updates", "critic_updates")
+    _counter_names = ("actor_updates", "model_updates", "critic_updates", "event_updates")
 
-    def __init__(self, task, actor, model, critic, config, execution=None):
+    def __init__(self, task, actor, model, critic, event_head, config, execution=None):
         self.task, self.actor, self.model, self.critic, self.config = task, actor, model, critic, config
+        self.event_head = event_head
         self.execution = execution if execution is not None else ExecutionConfig()
-        self._device_counts = torch.zeros(3, dtype=torch.int64, device=next(model.parameters()).device)
-        self.reset_policy_optimizers()
+        self._device_counts = torch.zeros(4, dtype=torch.int64, device=next(model.parameters()).device)
+        self.actor_optimizer = self._make_optimizer("actor")
+        self.critic_optimizer = self._make_optimizer("critic")
         self.model_optimizer = self._make_optimizer("model")
-        self.imagination = Imagination(task, actor, model, critic, config)
+        self.event_optimizer = self._make_optimizer("event")
+        self.imagination = Imagination(task, actor, model, critic, event_head, config)
+        self.event_loss_kernel = (compile_kernel(self._event_loss, config.compile_backend)
+                                  if self.execution.wm_compile else self._event_loss)
         self.critic_loss_kernel = (compile_kernel(self._critic_loss, config.compile_backend)
                                    if config.compile_imagination else self._critic_loss)
         self.actor_updates = 0
         self.model_updates = 0
         self.critic_updates = 0
-        self.lr_multiplier = 1.0
-        self.ramp_start = 0
+        self.event_updates = 0
         self.actor_frozen_until = 0
         self.policy_start = config.warmup_iterations
 
@@ -81,9 +86,17 @@ class Learner:
     def critic_updates(self, value):
         self._device_counts[2].copy_(torch.as_tensor(value, device=self._device_counts.device))
 
+    @property
+    def event_updates(self):
+        return self._device_counts[3]
+
+    @event_updates.setter
+    def event_updates(self, value):
+        self._device_counts[3].copy_(torch.as_tensor(value, device=self._device_counts.device))
+
     def _make_optimizer(self, name, *, capturable=False):
         """按网络职责选择PartyMimic分组；critic始终使用Adam。"""
-        cfg, module = self.config, getattr(self, name)
+        cfg, module = self.config, self.event_head if name == "event" else getattr(self, name)
         kind = cfg.actor_optimizer if name == "actor" else cfg.wm_optimizer if name == "model" else "adam"
         betas = (0.9, 0.95) if name == "actor" else (0.9, 0.999)
         # 关闭时沿用原默认自动选择foreach；显式False会改为单张量更新。
@@ -96,34 +109,39 @@ class Learner:
         rate = torch.tensor(cfg.learning_rate, device=parameters[0].device) if capturable else cfg.learning_rate
         return torch.optim.Adam(parameters, lr=rate, betas=betas, fused=fused, capturable=capturable)
 
-    def reset_policy_optimizers(self):
-        """重建策略和价值优化器；世界模型优化器由其独立生命周期管理。"""
-        self.actor_optimizer = self._make_optimizer("actor")
-        self.critic_optimizer = self._make_optimizer("critic")
-
     def schedule(self, iteration: int):
-        """策略斜率从冻结结束、预热结束和回滚点三者最晚处起算。"""
+        """策略斜率从冻结结束和预热结束两者最晚处起算。"""
         cfg = self.config
         progress = min(1.0, iteration / cfg.lr_decay_iterations)
         rate = cfg.learning_rate * (cfg.lr_final_frac + (1 - cfg.lr_final_frac) * .5 * (1 + math.cos(math.pi * progress)))
-        rate *= self.lr_multiplier
-        start = max(self.ramp_start, self.actor_frozen_until, self.policy_start)
+        start = max(self.actor_frozen_until, self.policy_start)
         ramp = min(1.0, max(0.0, iteration - start) / cfg.actor_ramp_iterations)
         for group in self.actor_optimizer.param_groups:
             group["lr"] = rate * cfg.actor_lr_scale * ramp
-        for optimizer in (self.model_optimizer, self.critic_optimizer):
+        for optimizer in (self.model_optimizer, self.critic_optimizer, self.event_optimizer):
             for group in optimizer.param_groups:
                 group["lr"] = rate
 
-    def fit_model(self, window):
+    def _event_loss(self, state, action, label):
+        inputs = self.model.input_norm(self.task.model_input(state, action)).detach()
+        return F.binary_cross_entropy_with_logits(self.event_head(inputs), label)
+
+    def fit_model(self, window, transition):
         self.model_optimizer.zero_grad(set_to_none=True)
         loss = self.model.loss(window)
         loss.backward()
         gradient = clip_gradients(self.model.parameters(), self.config.grad_clip)
         self.model_optimizer.step()
         self.model_updates.add_(1)
+        self.event_optimizer.zero_grad(set_to_none=True)
+        event_loss = self.event_loss_kernel(*transition)
+        event_loss.backward()
+        event_gradient = clip_gradients(self.event_head.parameters(), self.config.grad_clip)
+        self.event_optimizer.step()
+        self.event_updates.add_(1)
         return {"wm_loss": loss.detach(), "wm_grad_norm": gradient.detach(),
-                "wm_valid_steps": window.valid.sum()}
+                "wm_valid_steps": window.valid.sum(), "event_head_loss": event_loss.detach(),
+                "event_head_grad_norm": event_gradient.detach()}
 
     def _critic_loss(self, features, targets):
         return (self.critic(features) - targets).square().mean()
@@ -169,7 +187,7 @@ class Learner:
                 "control_loss", "velocity_loss", "actor_loss", "imagination/survival_h",
                 "imagination/discounted_reward", "imagination/bootstrap", "imagination/reward")}
             velocity_mse_axes = seed.history.new_zeros(3)
-            with frozen(self.model, self.critic):
+            with frozen(self.model, self.critic, self.event_head):
                 for start in range(0, batch, self.execution.imag_microbatch):
                     end = min(start + self.execution.imag_microbatch, batch)
                     weight = (end - start) / batch
@@ -218,7 +236,7 @@ class Learner:
 
     def state_dict(self):
         state = {"actor": self.actor_optimizer.state_dict(), "model": self.model_optimizer.state_dict(),
-                 "critic": self.critic_optimizer.state_dict()}
+                 "critic": self.critic_optimizer.state_dict(), "event": self.event_optimizer.state_dict()}
         state.update(zip(self._counter_names, self._device_counts.detach().cpu().tolist()))
         return state
 
@@ -239,7 +257,7 @@ class Learner:
                 saved["step"] = saved["step"].cpu()
 
     def load_state_dict(self, data):
-        for name in ("actor", "model", "critic"):
+        for name in ("actor", "model", "critic", "event"):
             self.load_optimizer_state_dict(name, data[name])
-        for name in ("actor_updates", "model_updates", "critic_updates"):
+        for name in self._counter_names:
             setattr(self, name, data[name])

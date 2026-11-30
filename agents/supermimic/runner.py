@@ -1,9 +1,8 @@
 # Copyright (c) 2026-2027 zh
-"""内容：执行真实采集、世界模型拟合、策略更新、回放归档及参数续训。"""
+"""内容：执行真实采集、世界模型拟合、策略更新、均匀回放及参数续训。"""
 
 from __future__ import annotations
 
-from copy import deepcopy
 from collections import defaultdict
 from dataclasses import asdict
 from pathlib import Path
@@ -14,24 +13,14 @@ import torch
 from .compilation import compile_kernel
 from .interfaces import append_history
 from .logging import TrainingLogger
-from .buffer import Replay, Window, WindowArchive
+from .buffer import Replay
 from .config import ExecutionConfig, SuperMimicConfig
 from .exploration import stratified_collection_mask
 from .learner import Learner
 from .metrics import EpisodeWindow, MetricWindow, ModelMetrics, read_metrics
 from .policy import Critic, Mlp, make_actor
 from .timing import PhaseTimer, TrainingTiming
-from .world_model import WorldModel
-
-
-def _cpu_tree(value):
-    if isinstance(value, torch.Tensor):
-        return value.detach().cpu().clone()
-    if isinstance(value, dict):
-        return {key: _cpu_tree(item) for key, item in value.items()}
-    if isinstance(value, (tuple, list)):
-        return type(value)(_cpu_tree(item) for item in value)
-    return deepcopy(value)
+from .world_model import TerminalEventHead, WorldModel
 
 
 class SuperMimicRunner:
@@ -53,6 +42,7 @@ class SuperMimicRunner:
         self.policy = self.actor
         self.model = self._make_world_model().to(self.device)
         self.critic = Critic(self.spec.privileged_dim, cfg.critic_hidden).to(self.device)
+        self.event_head = TerminalEventHead(self.task.model_input_dim, cfg.event_head_hidden).to(self.device)
         self.model.use_bf16 = self.execution.wm_bf16
         for module, enabled in ((self.actor, self.execution.actor_bf16), (self.critic, self.execution.critic_bf16)):
             for layer in module.modules():
@@ -63,7 +53,6 @@ class SuperMimicRunner:
         self.replay = Replay(self.spec, env.num_envs, cfg.replay_capacity, self.device,
                              history_storage=self.execution.replay_history_storage,
                              device_sampling=self.execution.cuda_graph)
-        self.archive = WindowArchive(cfg.archive_size, self.device)
         self._configure_execution()
         self.control_enabled = bool(control_enabled)
         self.iteration = self.real_steps = self.imagined_steps = 0
@@ -80,10 +69,6 @@ class SuperMimicRunner:
         self.episode_lengths = torch.zeros(env.num_envs, dtype=torch.long, device=self.device)
         self.completed_episodes = EpisodeWindow(env.num_envs, self.device)
         self._collection_metric_validity = {}
-        self._safe_policy = None
-        self._collapse_strikes = 0
-        self._guard_falls = 0.0
-        self._guard_reset_steps = 0
 
     def _make_world_model(self):
         """默认使用通用状态模型；任务子类可指定其输出统计语义。"""
@@ -96,7 +81,7 @@ class SuperMimicRunner:
             from .cuda_graph import CudaGraphLearner
 
             learner_type = CudaGraphLearner
-        return learner_type(self.task, self.actor, self.model, self.critic, self.config, execution=self.execution)
+        return learner_type(self.task, self.actor, self.model, self.critic, self.event_head, self.config, execution=self.execution)
 
     def _configure_execution(self):
         """采样与更新使用同一图，恢复时重建静态地址和捕获生命周期。"""
@@ -124,7 +109,8 @@ class SuperMimicRunner:
         totals = ModelMetrics()
         for _ in range(self.config.wm_updates):
             window = self._model_batch(device_indices=self.execution.cuda_graph)
-            totals.add(self.learner.fit_model(window))
+            transition = self.replay.sample_transitions(self.config.wm_batch, device_indices=self.execution.cuda_graph)
+            totals.add(self.learner.fit_model(window, transition))
         return totals.mean(self.config.wm_updates)
 
     def fit_model_updates(self):
@@ -183,19 +169,21 @@ class SuperMimicRunner:
         precise = torch.zeros((), dtype=torch.float64, device=self.device)
         columns = {name: scalar for name in (
             "real_reward", "failures", "timeouts", "episode/completed", "wm_loss", "wm_grad_norm", "wm_valid_steps",
+            "event_head_loss", "event_head_grad_norm",
             "control_loss", "velocity_loss", "actor_loss", "imagination/survival_h", "imagination/discounted_reward",
             "imagination/bootstrap", "imagination/reward", "velocity_rmse", "velocity_rmse_x", "velocity_rmse_y",
             "velocity_rmse_z", "control_grad_norm", "critic_loss")}
         columns.update((name, integer) for name in (
             "reset_steps", "world_model_updates_total", "control_updates_total", "critic_updates_total",
-            "world_model_updates_delta", "control_updates_delta", "critic_updates_delta", "replay/archive_size",
+            "world_model_updates_delta", "control_updates_delta", "critic_updates_delta",
+            "event_head_updates_total", "event_head_updates_delta",
             "episode/window_count"))
         columns.update((name, precise) for name in (
             "episode/return_mean", "episode/return_min", "episode/return_max", "episode/return_std",
             "episode/length_steps_mean", "episode/length_seconds_mean"))
         if self.execution.cuda_graph:
             columns.update((name, scalar) for name in (
-                "world_model_learning_rate", "critic_learning_rate", "control_learning_rate"))
+                "world_model_learning_rate", "critic_learning_rate", "control_learning_rate", "event_head_learning_rate"))
         return columns
 
     def _override_actions(self, action, history, observation):
@@ -226,7 +214,6 @@ class SuperMimicRunner:
         self.completed_episodes.clear()
         self._collection_metric_validity = {}
         self.replay.clear()
-        self.archive.clear()
         if self.driver is not None or self.expert is not None:
             self._reset_drivers(torch.ones(self.env.num_envs, dtype=torch.bool, device=self.device))
 
@@ -254,7 +241,7 @@ class SuperMimicRunner:
             with self.timing.section("collection_tensor_update"):
                 history = self._collection_update(self.current, self.history, action, result)
             with self.timing.section("replay_history_write"):
-                self.replay.add(self.current, self.history, action, result)
+                self.replay.add(self.current, self.history, action, result, self.task.terminal_event_label(result))
             reset_steps.add_(done.any())
             self.history = history
             if self.driver is not None or self.expert is not None:
@@ -295,59 +282,7 @@ class SuperMimicRunner:
         return self.replay.sample_seeds(self.config.imag_batch, device_indices=True)
 
     def _model_batch(self, *, device_indices=False):
-        cfg = self.config
-        prioritized = int(cfg.wm_batch * cfg.wm_prioritized_frac)
-        archived = int(cfg.wm_batch * cfg.wm_archive_frac) if self.archive.capacity else 0
-        uniform = cfg.wm_batch - prioritized - archived
-        parts = [self.replay.sample_windows(uniform, cfg.wm_window, device_indices=device_indices)] if uniform else []
-        populated = self.archive.size > 0
-        if archived:
-            archive_rows, archive_starts = self.replay.sample_window_indices(
-                archived, cfg.wm_window, device_indices=device_indices)
-        rows, starts = self.replay.sample_window_indices(
-            4 * max(prioritized, 1), cfg.wm_window, device_indices=device_indices)
-        features, valid = self.replay.window_features(rows, starts, cfg.wm_window, self.task.replay_feature_indices)
-        scores, worthy = self.task.replay_selection_from_features(features, valid)
-        keep = worthy & (torch.rand_like(scores) < cfg.archive_keep_prob)
-        if self.archive.capacity:
-            self.archive.add_from_replay(self.replay, rows, starts, cfg.wm_window, valid, keep)
-        chosen = (scores + 1e-3 * torch.rand_like(scores)).topk(prioritized).indices
-        if prioritized:
-            parts.append(self.replay.gather_windows(rows[chosen], starts[chosen], cfg.wm_window))
-        if archived:
-            parts.append(self.archive.sample_or_replay(
-                self.replay, archive_rows, archive_starts, cfg.wm_window, populated))
-        return Window.concatenate(parts) if len(parts) > 1 else parts[0]
-
-    def _collapse_guard(self, metrics):
-        """模型被利用表现为真实摔倒激增：回滚策略并降低学习率。
-
-        MjLab只在发生reset的step输出Episode_Termination；因此分母是发生过reset
-        的step数（含纯超时step），不是窗口内所有step数，也不是环境分钟。
-        """
-        cfg = self.config
-        self._guard_falls += metrics["failures"]
-        self._guard_reset_steps += metrics["reset_steps"]
-        if self.iteration % cfg.collapse_interval:
-            return
-        falls = self._guard_falls / max(self._guard_reset_steps, 1)
-        self._guard_falls, self._guard_reset_steps = 0.0, 0
-        metrics["guard/falls_per_reset_step"] = falls
-        if self.iteration <= self.learner.actor_frozen_until or falls <= cfg.collapse_falls:
-            self._collapse_strikes = 0
-            return
-        self._collapse_strikes += 1
-        if self._collapse_strikes < 2 or self._safe_policy is None:
-            return
-        for name in ("actor", "critic"):
-            getattr(self, name).load_state_dict(self._safe_policy[name])
-        self.learner.reset_policy_optimizers()
-        self.learner.lr_multiplier *= .5
-        self.learner.ramp_start = self.iteration
-        self._collapse_strikes = 0
-        metrics["guard/rollback"] = 1.0
-        print(f"[WARN] Collapse guard: {falls:.1f} falls per reset step, "
-              f"restored saved policy and value states; lr scale {self.learner.lr_multiplier:.3g}", flush=True)
+        return self.replay.sample_windows(self.config.wm_batch, self.config.wm_window, device_indices=device_indices)
 
     def learn(self, iterations):
         output = []
@@ -362,15 +297,8 @@ class SuperMimicRunner:
         if self.replay.size <= self.config.wm_window + 1:
             prefill_started = time.perf_counter()
             prefill_previous_steps = self.real_steps
-            prefill_falls = torch.zeros((), device=self.device)
-            prefill_reset_steps = torch.zeros((), dtype=torch.long, device=self.device)
             while self.replay.size <= self.config.wm_window + 1:
-                metrics = self.collect(int(self.config.collect_steps))
-                prefill_falls += metrics["failures"]
-                prefill_reset_steps += metrics["reset_steps"]
-            prefill = read_metrics({"failures": prefill_falls, "reset_steps": prefill_reset_steps}, self.device)
-            self._guard_falls += prefill["failures"]
-            self._guard_reset_steps += prefill["reset_steps"]
+                self.collect(int(self.config.collect_steps))
             prefill_seconds = time.perf_counter() - prefill_started
             self.elapsed += prefill_seconds
             self.prefill_real_steps += self.real_steps - prefill_previous_steps
@@ -386,6 +314,7 @@ class SuperMimicRunner:
             previous_model_updates = self.learner.model_updates.clone()
             previous_actor_updates = self.learner.actor_updates.clone()
             previous_critic_updates = self.learner.critic_updates.clone()
+            previous_event_updates = self.learner.event_updates.clone()
             control_requested = self.control_enabled and self.iteration > self.learner.policy_start
             frozen = self.iteration <= self.learner.actor_frozen_until
             if self.execution.detailed_timing:
@@ -416,25 +345,27 @@ class SuperMimicRunner:
                            real_steps_delta=delta, control_enabled=float(enabled), imagined_steps_total=self.imagined_steps,
                            world_model_updates_total=self.learner.model_updates, control_updates_total=self.learner.actor_updates,
                            critic_updates_total=self.learner.critic_updates,
+                           event_head_updates_total=self.learner.event_updates,
                            world_model_updates_delta=self.learner.model_updates - previous_model_updates,
                            control_updates_delta=self.learner.actor_updates - previous_actor_updates,
                            critic_updates_delta=self.learner.critic_updates - previous_critic_updates,
+                           event_head_updates_delta=self.learner.event_updates - previous_event_updates,
+                           event_head_learning_rate=self.learner.event_optimizer.param_groups[0]["lr"],
                            world_model_learning_rate=self.learner.model_optimizer.param_groups[0]["lr"],
                            critic_learning_rate=self.learner.critic_optimizer.param_groups[0]["lr"],
                            control_learning_rate=self.learner.actor_optimizer.param_groups[0]["lr"],
                            **{"replay/steps_per_env": self.replay.size,
                               "replay/transitions": self.replay.size * self.env.num_envs,
-                              "replay/fill_fraction": self.replay.size / self.replay.capacity,
-                              "replay/archive_size": self.archive.size})
+                              "replay/fill_fraction": self.replay.size / self.replay.capacity})
             metric_window.add(metrics, validity=self._collection_metric_validity)
             phase_timers.append((timer, enabled))
             flush = (self.session_iterations == 0 or self.iteration % self.execution.metric_interval == 0
-                     or self.iteration % self.config.collapse_interval == 0 or local_iteration == iterations - 1)
+                     or local_iteration == iterations - 1)
             self.session_iterations += 1
             if not flush:
                 self.timing.end_iteration(time.perf_counter() - started, 0.0, completed=False)
                 continue
-            # 展示数据仅在窗口边界集中回读，原护栏轮次也强制结束窗口。
+            # 展示数据仅在窗口边界集中回读。
             with self.timing.section("metric_read", cuda=False):
                 aggregate, validity = metric_window.aggregate()
                 metrics = read_metrics(aggregate, self.device, validity=validity)
@@ -466,7 +397,6 @@ class SuperMimicRunner:
             if metrics["episode/completed"]:
                 metrics["episode/failure_fraction"] = metrics["failures"] / metrics["episode/completed"]
                 metrics["episode/timeout_fraction"] = metrics["timeouts"] / metrics["episode/completed"]
-            self._collapse_guard(metrics)
             logging_started = time.perf_counter()
             self.logger.record(metrics)
             finished = time.perf_counter()
@@ -486,9 +416,6 @@ class SuperMimicRunner:
             window_started = None
         return output
 
-    def _remember_safe_policy(self):
-        self._safe_policy = {name: _cpu_tree(getattr(self, name).state_dict()) for name in ("actor", "critic")}
-
     def close(self):
         """关闭事件文件写入器；环境由调用方负责释放。"""
         self.logger.close()
@@ -498,6 +425,7 @@ class SuperMimicRunner:
         return {"format": self.spec.model_id, "spec": asdict(self.spec),
                 "config": asdict(self.config), "execution": asdict(self.execution), "control_enabled": self.control_enabled,
                 "actor": self.actor.state_dict(), "critic": self.critic.state_dict(), "world_model": self.model.state_dict(),
+                "event_head": self.event_head.state_dict(),
                 "learner": self.learner.state_dict(), "iteration": self.iteration, "real_steps": self.real_steps,
                 "imagined_steps": self.imagined_steps}
 
@@ -505,46 +433,36 @@ class SuperMimicRunner:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(self._checkpoint_state(), path)
-        if self._collapse_strikes == 0:
-            self._remember_safe_policy()
 
     def load(self, path, *, continue_run=False, reset_critic=False):
-        """按参考热启动网络和同形状优化器；继续训练仅追加恢复累计日志计数。
+        """严格加载v3网络和优化器；显式reset_critic时重建价值网络并冻结策略预热。
 
-        预热、回滚缩放、随机数及真实回放不从检查点恢复；策略形状不兼容时明确拒绝。
-        网络结构变化时保留当前任务定义，重建相应网络并应用参考重预热排期。
+        continue_run仅恢复累计日志计数；真实回放、随机数和采集相位重新开始。
         """
         data = torch.load(path, map_location=self.device, weights_only=False)
         if data["format"] != self.spec.model_id:
             raise ValueError("SuperMimic checkpoint format or task specification mismatch")
         self.actor.load_state_dict(data["actor"], strict=True)
-        same = {"actor": True}
-        for name, checkpoint_key in (("critic", "critic"), ("model", "world_model")):
-            state = data[checkpoint_key]
-            current = getattr(self, name).state_dict()
-            same[name] = set(current) == set(state) and all(current[key].shape == state[key].shape for key in current)
+        self.model.load_state_dict(data["world_model"], strict=True)
+        self.event_head.load_state_dict(data["event_head"], strict=True)
+        if reset_critic:
+            self.critic = Critic(self.spec.privileged_dim, self.config.critic_hidden).to(self.device)
+            for layer in self.critic.modules():
+                if isinstance(layer, Mlp):
+                    layer.use_bf16 = self.execution.critic_bf16
+        else:
+            self.critic.load_state_dict(data["critic"], strict=True)
         saved_learner = data["learner"]
         counters = {name: data[name] if continue_run else 0 for name in ("iteration", "real_steps", "imagined_steps")}
-        if same["model"]:
-            self.model.load_state_dict(data["world_model"], strict=True)
-        same["critic"] = same["critic"] and not reset_critic
-        if same["critic"]:
-            self.critic.load_state_dict(data["critic"], strict=True)
         self.learner = self._make_learner()
-        for name in ("actor", "model", "critic"):
-            if same[name]:
-                self.learner.load_optimizer_state_dict(name, saved_learner[name])
-            # 该累计计数仅用于本项目日志，不影响来源的学习率和预热排期。
-            if continue_run and same[name]:
+        names = ("actor", "model", "event") if reset_critic else ("actor", "model", "critic", "event")
+        for name in names:
+            self.learner.load_optimizer_state_dict(name, saved_learner[name])
+            # 累计计数只用于日志，不恢复学习率和预热排期。
+            if continue_run:
                 setattr(self.learner, name + "_updates", saved_learner[name + "_updates"])
-        if not same["model"]:
-            self.learner.policy_start = max(self.learner.policy_start, self.config.wm_rewarmup_iterations)
-            self.learner.actor_frozen_until = self.learner.policy_start + self.config.critic_warmup_iterations
-            print(f"World model re-initialised (shape changed); policy updates from iteration "
-                  f"{self.learner.policy_start}", flush=True)
-        if not same["critic"]:
-            self.learner.actor_frozen_until = max(self.learner.actor_frozen_until,
-                                                 self.learner.policy_start + self.config.critic_warmup_iterations)
+        if reset_critic:
+            self.learner.actor_frozen_until = max(counters["iteration"], self.learner.policy_start) + self.config.critic_warmup_iterations
             print(f"Critic re-initialised; actor frozen until iteration {self.learner.actor_frozen_until}", flush=True)
         for name, value in counters.items():
             setattr(self, name, value)
@@ -552,14 +470,10 @@ class SuperMimicRunner:
         # 与指定参考一致，恢复进程重新开始采集相位，物理与回放同时重置。
         self._collect_step_accumulator = 0.0
         self.replay.clear()
-        self.archive.clear()
         self.elapsed = 0.0
         self._configure_execution()
         self.prefill_real_steps = 0
         self.session_iterations = 0
-        self._collapse_strikes = 0
-        self._guard_falls, self._guard_reset_steps = 0.0, 0
-        self._safe_policy = None
         print(f"Resumed from {path} (iteration {data['iteration']})", flush=True)
         if continue_run:
             print(f"Continuing at iteration {self.iteration}", flush=True)

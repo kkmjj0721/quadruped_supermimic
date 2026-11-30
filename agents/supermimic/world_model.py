@@ -1,7 +1,9 @@
 # Copyright (c) 2026-2027 zh
-"""内容：提供统计归一化和只学习记录物理转移的动力学网络。"""
+"""内容：提供统计归一化、预测位姿自回归动力学网络及独立终态事件头。"""
 
 from __future__ import annotations
+
+import math
 
 import torch
 from torch import Tensor, nn
@@ -57,7 +59,7 @@ class WorldModel(nn.Module):
         self.spec = task.spec
         layers, width = [], task.model_input_dim
         for hidden_width in hidden:
-            layers.extend((nn.Linear(width, hidden_width), nn.SiLU()))
+            layers.extend((nn.Linear(width, hidden_width), nn.LayerNorm(hidden_width), nn.SiLU()))
             width = hidden_width
         layers.append(nn.Linear(width, task.spec.delta_dim))
         self.net = nn.Sequential(*layers)
@@ -75,14 +77,12 @@ class WorldModel(nn.Module):
         self.input_norm.update(self.task.model_input(state, action), mask)
         self.output_norm.update(self.task.model_target(state, target), mask)
 
-    def forward(self, state: TaskState, action: Tensor, recorded_current: TaskState | None = None) -> TaskState:
-        return self.predict(state, action, recorded_current)[0]
+    def forward(self, state: TaskState, action: Tensor) -> TaskState:
+        return self.predict(state, action)[0]
 
-    def predict(self, state: TaskState, action: Tensor,
-                recorded_current: TaskState | None = None) -> tuple[TaskState, Tensor]:
+    def predict(self, state: TaskState, action: Tensor) -> tuple[TaskState, Tensor]:
         """共享一次网络前向，监督同时取得推进状态与未施加输出链接的原始预测。"""
-        inputs = (self.task.model_input(state, action) if recorded_current is None
-                  else self.task.supervised_model_input(state, action, recorded_current))
+        inputs = self.task.model_input(state, action)
         return self.predict_from_input(state, action, inputs)
 
     def predict_from_input(self, state: TaskState, action: Tensor, inputs: Tensor) -> tuple[TaskState, Tensor]:
@@ -107,24 +107,41 @@ class WorldModel(nn.Module):
         """默认沿用输出统计；残差模型可独立定义物理状态误差尺度。"""
         return self.output_norm.var.sqrt() + 1e-6
 
-    def supervised_loss(self, current, predicted, target, recorded_current, delta, scale) -> Tensor:
+    def supervised_loss(self, current, predicted, target, delta, scale) -> Tensor:
         """默认监督标准化物理误差；任务子类可定义其分类输出的损失。"""
         del delta
-        error = self.task.model_error(current, predicted, target, recorded_current) / scale
+        error = self.task.model_error(current, predicted, target) / scale
         return error.square().mean(-1)
 
     def _loss(self, window) -> Tensor:
         current = window.initial
-        recorded_current = window.initial
         scale = self.loss_scale()
         total = current.physical.new_zeros(())
         for step in range(window.actions.shape[1]):
             target = window.targets.index((slice(None), step))
             action = window.actions[:, step]
-            predicted, delta = self.predict(current, action, recorded_current)
-            loss = self.supervised_loss(current, predicted, target, recorded_current, delta, scale)
+            predicted, delta = self.predict(current, action)
+            loss = self.supervised_loss(current, predicted, target, delta, scale)
             total = total + (loss * window.valid[:, step]).sum()
             # 本协议的记忆只含记录动作与外生计时，按日志恢复命令重采样；物理状态始终回喂预测。
             current = TaskState(predicted.physical, target.memory, target.command, target.context)
-            recorded_current = target
         return total / window.valid.sum().clamp_min(1)
+
+
+class TerminalEventHead(nn.Module):
+    """独立FP32事件网络；输入已归一化，不参与世界模型的参数或优化器分组。"""
+
+    def __init__(self, input_dim, hidden):
+        super().__init__()
+        layers, width = [], input_dim
+        for hidden_width in hidden:
+            layers.extend((nn.Linear(width, hidden_width), nn.SiLU()))
+            width = hidden_width
+        layers.append(nn.Linear(width, 1))
+        self.net = nn.Sequential(*layers)
+        # 仅沿用隔离T1a的初始化先验，不代表已完成接触概率校准。
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.constant_(self.net[-1].bias, math.log(.0025 / (1 - .0025)))
+
+    def forward(self, normalized_inputs):
+        return self.net(normalized_inputs).squeeze(-1)
