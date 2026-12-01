@@ -11,7 +11,7 @@ PARKOUR_FAMILIES = (
 )
 SPECIAL_FAMILIES = ("gap", "climb", "hurdle", "stairs_inv_high_straight", "stepping_stones")
 FORWARD_FAMILIES = (*SPECIAL_FAMILIES, "stairs_30_straight", "stairs_30_inv_straight")
-EDGE_FAMILIES = ("gap", "climb", "stairs_inv_high_straight", "stepping_stones")
+EDGE_FAMILIES = ("gap", "climb", "stairs_inv_high_straight")
 
 
 def reset_parkour_joints(env, env_ids, scale_range, asset_cfg):

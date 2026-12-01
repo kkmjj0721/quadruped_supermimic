@@ -10,12 +10,11 @@ CROPS = {
     "gap": ((-3.9, 3.9), (-2.0, 2.0), (-0.5, 0.5)),
     "climb": ((-3.9, 3.9), (-3.9, 3.9), (0.1, 1.0)),
     "stairs_inv_high_straight": ((-3.9, 3.9), (-1.5, 1.5), (-0.1, 2.5)),
-    "stepping_stones": ((-4., 4.), (-4., 4.), (-0.11, 0.11)),
 }
 
 
 def parkour_terrain_cfg():
-    """保留当前八族参数，末尾追加TGI等平台宽方桩带。"""
+    """集中声明八族障碍与按 Go2 尺度标定的深底方桩带。"""
     return SimpleNamespace(
         size=(8.0, 8.0),
         border_width=20.0,
@@ -189,15 +188,14 @@ def parkour_terrain_cfg():
             ),
             "stepping_stones": SimpleNamespace(
                 function=mesh_stepping_stones_terrain,
-                proportion=0.05,
+                proportion=0.10,
                 num_levels=10,
                 platform_width=2.0,
-                stone_size_range=(0.92, 0.20),
-                gap_range=(0.08, 0.26),
-                shift_range=(0.036, 0.118),
-                height_range=(0.01, 0.10),
-                floor_depth_range=(0.35, 1.5),
-                virtual_share=0.5,
+                stone_size_range=(0.40, 0.15),
+                gap_range=(0.10, 0.50),
+                shift_range=(0.02, 0.05),
+                height_range=(0.01, 0.06),
+                floor_depth_range=(1.5, 2.5),
             ),
         },
     )

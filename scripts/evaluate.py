@@ -121,7 +121,7 @@ def evaluate_case(env, actor, args, seed, level, name, commands):
     support_steps = torch.zeros(size, dtype=torch.long, device=device)
     columns = env.terrain_curriculum.family_ids.tolist()
     families = [env.map.family_names[index] for index in columns]
-    on_gap = torch.tensor([family == "gap" for family in families], device=device)
+    on_gap = torch.tensor([family in ("gap", "stepping_stones") for family in families], device=device)
     phase = 0
     for step in range(steps):
         # 公共逐步种子避免此前结束行的数量改变下一步的随机数起点。
