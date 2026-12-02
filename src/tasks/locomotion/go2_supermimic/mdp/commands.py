@@ -36,15 +36,15 @@ def sample_commands(cfg, context, yaw):
 
 
 def heading_command(cfg, command, yaw, heading, standing, forward, context):
-    """普通阶段覆盖前进样本偏航；Parkour 仅 x 样本关闭航向反馈。"""
+    """各阶段前进样本均关闭航向反馈；其它样本沿用对应阶段限幅。"""
     error = wrap_to_pi(heading - yaw)
     angular = cfg.heading_control_stiffness * error
     if cfg.parkour:
         bounds = context[:, 19:25].reshape(-1, 3, 2)[:, 2]
         angular = angular.clamp(bounds[:, 0], bounds[:, 1])
-        angular = torch.where(forward.bool(), torch.zeros_like(angular), angular)
     else:
         angular = angular.clamp(*cfg.initial_ranges[2])
+    angular = torch.where(forward.bool(), torch.zeros_like(angular), angular)
     result = torch.cat((command[:, :2], angular[:, None]), -1)
     return torch.where(standing[:, None].bool(), torch.zeros_like(result), result)
 

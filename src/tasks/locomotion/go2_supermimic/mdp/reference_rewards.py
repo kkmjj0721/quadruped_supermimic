@@ -20,6 +20,7 @@ def reference_reward_terms(task, state, action, next_state, failure):
     physical = next_state.physical
     body_velocity = task.body_linear_velocity(next_state)
     angular_velocity = physical[:, ANGULAR_BODY]
+    straight = (state.command[:, 2].abs() < cfg.straight_yaw_command_threshold).float()
     joint_offset = physical[:, JOINT_OFFSET]
     joint = joint_offset + task.default_joint_pos
     lower, upper = task.joint_limits.unbind(-1)
@@ -53,6 +54,8 @@ def reference_reward_terms(task, state, action, next_state, failure):
                                          / cfg.tracking_linear_variance),
         "track_ang_vel_z_exp": torch.exp(-(angular_velocity[:, 2] - state.command[:, 2]).square()
                                         / cfg.tracking_angular_variance),
+        "straight_yaw_huber": (torch.sqrt(angular_velocity[:, 2].square() + cfg.straight_yaw_huber_delta ** 2)
+                               - cfg.straight_yaw_huber_delta) * straight,
         "lin_vel_z_l2": body_velocity[:, 2].square(),
         "ang_vel_xy_l2": angular_velocity[:, :2].square().sum(-1),
         "body_orientation_l2": physical[:, GRAVITY][:, :2].square().sum(-1),
@@ -82,7 +85,7 @@ def reference_reward_terms(task, state, action, next_state, failure):
     }
     if task.parkour:
         terms["stand_still"] = joint_offset.norm(dim=-1) * ~moving
-        # 二阶段只启用上游 23 项，普通地形的三个附加项仍在其原配方中维护。
+        # 二阶段沿用上游23项并追加直行偏航项，普通地形的三个附加项仍按原配方维护。
         for name in ("body_orientation_l2", "stand_still_joint_vel_l2", "foot_slip"):
             del terms[name]
         terms["feet_air_time_variance"] = torch.where(special, 0., terms["feet_air_time_variance"])

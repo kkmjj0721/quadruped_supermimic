@@ -11,8 +11,8 @@ outputs/
 /logs/
 MUJOCO_LOG.TXT
 
-# 本地测试文件与产物
-/tests/
+# 保留本地实验，主线测试纳入版本管理
+/tests/*
 
 # 本地工作文档及配图
 /docs/work/

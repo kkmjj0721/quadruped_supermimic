@@ -38,7 +38,7 @@ class SuperMimicRunner:
         if collection_groups is None:
             collection_groups = torch.zeros(env.num_envs, dtype=torch.long, device=self.device)
         self.deterministic_collection_mask = stratified_collection_mask(collection_groups, cfg.collect_det_frac)
-        self.actor = make_actor(self.spec, cfg, self.task.observation_term_dims).to(self.device)
+        self.actor = make_actor(self.spec, cfg, self.task.observation_term_dims, self.task.actor_symmetry).to(self.device)
         self.policy = self.actor
         self.model = self._make_world_model().to(self.device)
         self.critic = Critic(self.spec.privileged_dim, cfg.critic_hidden).to(self.device)
@@ -435,12 +435,12 @@ class SuperMimicRunner:
         torch.save(self._checkpoint_state(), path)
 
     def load(self, path, *, continue_run=False, reset_critic=False):
-        """严格加载v3网络和优化器；显式reset_critic时重建价值网络并冻结策略预热。
+        """严格加载v4网络和优化器；显式reset_critic时重建价值网络并冻结策略预热。
 
         continue_run仅恢复累计日志计数；真实回放、随机数和采集相位重新开始。
         """
         data = torch.load(path, map_location=self.device, weights_only=False)
-        if data["format"] != self.spec.model_id:
+        if data["format"] != self.spec.model_id or data["spec"]["model_id"] != self.spec.model_id:
             raise ValueError("SuperMimic checkpoint format or task specification mismatch")
         self.actor.load_state_dict(data["actor"], strict=True)
         self.model.load_state_dict(data["world_model"], strict=True)

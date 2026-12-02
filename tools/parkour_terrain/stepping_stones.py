@@ -16,17 +16,18 @@ def mesh_stepping_stones_terrain(difficulty, cfg):
     rng = np.random.default_rng(np.random.RandomState(tile_seed).randint(2**31))
     floor = -rng.uniform(*cfg.floor_depth_range)
     u = level / (cfg.num_levels - 1)
-    side, gap, shift, height = [low + u * (high - low) for low, high in (
-        cfg.stone_size_range, cfg.gap_range, cfg.shift_range, cfg.height_range,
+    side, gap_x, gap_y, shift, height = [low + u * (high - low) for low, high in (
+        cfg.stone_size_range, cfg.gap_x_range, cfg.gap_y_range, cfg.shift_range, cfg.height_range,
     )]
-    count_x = round(cfg.size[0] / (side + gap))
-    platform_cells = round(cfg.platform_width / (side + gap))
+    count_x = round(cfg.size[0] / (side + gap_x))
+    platform_cells = round(cfg.platform_width / (side + gap_x))
     platform_cells += (count_x - platform_cells) % 2
-    pitch = cfg.size[0] / count_x
-    scale = pitch / (side + gap)
-    side, gap, shift = side * scale, gap * scale, shift * scale
-    across = int(np.ceil((cfg.platform_width + gap) / pitch))
-    half_x, half_y = (platform_cells * pitch - gap) / 2, (across * pitch - gap) / 2
+    pitch_x = cfg.size[0] / count_x
+    scale = pitch_x / (side + gap_x)
+    side, gap_x, gap_y, shift = side * scale, gap_x * scale, gap_y * scale, shift * scale
+    pitch_y = side + gap_y
+    across = int(np.ceil((cfg.platform_width + gap_y) / pitch_y))
+    half_x, half_y = (platform_cells * pitch_x - gap_x) / 2, (across * pitch_y - gap_y) / 2
     first = (count_x - platform_cells) // 2
     last = first + platform_cells - 1
     cx, cy = np.asarray(cfg.size) / 2
@@ -36,8 +37,8 @@ def mesh_stepping_stones_terrain(difficulty, cfg):
         if first <= i <= last:
             continue
         for j in range(across):
-            x = (i + 0.5) * pitch + rng.uniform(-shift, shift)
-            y = cy + (j - (across - 1) / 2) * pitch
+            x = (i + 0.5) * pitch_x + rng.uniform(-shift, shift)
+            y = cy + (j - (across - 1) / 2) * pitch_y
             # 边排不作横移，使完整方桩外缘与出生平台严格等宽。
             if 0 < j < across - 1:
                 y += rng.uniform(-shift, shift)

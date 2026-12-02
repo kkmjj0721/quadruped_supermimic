@@ -3,6 +3,7 @@
 
 from ..mdp.state_spec import JOINT_NAMES
 from ..mdp.parkour import SPECIAL_FAMILIES
+from ..mdp.symmetry import GO2_ACTOR_SYMMETRY
 
 
 def deployment_metadata(cfg, *, algorithm) -> dict:
@@ -10,6 +11,7 @@ def deployment_metadata(cfg, *, algorithm) -> dict:
     control = cfg.control
     metadata = {
         "algorithm": "supermimic_proof_teacher",
+        "model_id": "supermimic_proof_teacher_v4",
         "inference_action": "deterministic_mean",
         "observation_dim": 45, "history_length": cfg.env.num_obs_history,
         "observation_layout": [
@@ -41,7 +43,18 @@ def deployment_metadata(cfg, *, algorithm) -> dict:
         "actor_input_order": "proprioceptive_latent_normalized_current_frame_masked_height_latent",
         "velocity_estimation": {"dimension": 3, "latent_columns": [0, 1, 2], "frame": "body",
                                 "time": "current", "units": "m/s", "components": ["vx", "vy", "vz"],
-                                "supervision": "same_time_real_state_mse"},
+                                "supervision": "same_time_projected_velocity_mse",
+                                "projection": "0.5 * (velocity(h) + mirror_velocity(velocity(mirror_obs(h))))"},
+        "actor_symmetry": {
+            "observation_permutation": list(GO2_ACTOR_SYMMETRY.observation_permutation),
+            "observation_signs": list(GO2_ACTOR_SYMMETRY.observation_signs),
+            "heightmap_permutation": list(GO2_ACTOR_SYMMETRY.heightmap_permutation),
+            "action_permutation": list(GO2_ACTOR_SYMMETRY.action_permutation),
+            "action_signs": list(GO2_ACTOR_SYMMETRY.action_signs),
+            "velocity_signs": list(GO2_ACTOR_SYMMETRY.velocity_signs),
+        },
+        "normalization_statistics": "paired_original_and_reflected_history",
+        "policy_projection": "left_right_group_average_of_two_unprojected_latent_branches",
         "reference_commit": "ae910b821d635f04226489df80bdd77d1d7b0b82",
     }
     if cfg.terrain.mode == "parkour":

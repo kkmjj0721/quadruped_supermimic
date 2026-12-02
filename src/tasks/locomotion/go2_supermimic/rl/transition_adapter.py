@@ -21,7 +21,7 @@ from ..go_supermimic_env_cfg import make_go2_supermimic_env_cfg
 from ..mdp.curriculums import CommandCurriculum, TerrainCurriculum
 from ..mdp.parkour import PARKOUR_FAMILIES, SPECIAL_FAMILIES
 from ..mdp.state_spec import (
-    CONTEXT_ENCODER_BIAS, CONTEXT_FRICTION, CONTEXT_TERRAIN_FAMILY,
+    CONTEXT_DYNAMICS, CONTEXT_ENCODER_BIAS, CONTEXT_FRICTION, CONTEXT_TERRAIN_FAMILY,
     CONTEXT_EXTEROCEPTIVE_MASK, CONTEXT_ORIGIN, CONTEXT_RANGES, CONTEXT_ZERO_PROBABILITY,
     COMMAND_OVERRIDE,
 )
@@ -73,7 +73,7 @@ class Go2TransitionAdapter:
                               self.robot.data.soft_joint_pos_limits[0].clone(), self.surface, device=self.device)
         self.task.bind_env(self.raw_env)
         self.foot_geom_id = self.raw_env.sim.mj_model.geom("robot/FL_foot_collision").id
-        self.base_body_id = self.raw_env.sim.mj_model.body("robot/base").id
+        self.base_body_id = self.task.base_body_id
         self.nominal_body_ipos = torch.as_tensor(
             self.raw_env.sim.mj_model.body_ipos[self.base_body_id].copy(), device=self.device)
         self.command_curriculum = CommandCurriculum(self.cfg.commands, self.map.family_names, self.device)
@@ -163,6 +163,7 @@ class Go2TransitionAdapter:
         context[:, CONTEXT_EXTEROCEPTIVE_MASK] = (enabled | ~eligible).float()
         if self.cfg.terrain.mode == "parkour":
             context[:, CONTEXT_TERRAIN_FAMILY] = self.column_family_ids[self.terrain_curriculum.family_ids[ids]]
+        context[:, CONTEXT_DYNAMICS] = self.task.dynamics_context(ids)
         return context
 
     def _reset_rows(self, ids):

@@ -23,17 +23,20 @@ from .reference_state import (
 )
 from .state_spec import (
     AIR_TIME, COMMAND_OVERRIDE, COMMAND_TIMER, CONTACT, CONTACT_TIME, CONTEXT_DIM,
+    CONTEXT_DYNAMICS,
     CONTEXT_ENCODER_BIAS, CONTEXT_EXTEROCEPTIVE_MASK, CONTEXT_ORIGIN, CONTEXT_TERRAIN_FAMILY,
     ELAPSED_TIME, FIRST_CONTACT,
-    FOOT_NAMES, FORWARD, HEADING_TARGET, LAST_AIR_TIME, LAST_CONTACT_TIME,
-    MEMORY_DIM, PARKOUR_CONTEXT_DIM, PREVIOUS_ACTION, PREVIOUS_PREVIOUS_ACTION, STANDING,
+    FOOT_NAMES, FORWARD, HEADING_TARGET, JOINT_NAMES, LAST_AIR_TIME, LAST_CONTACT_TIME,
+    MEMORY_DIM, PREVIOUS_ACTION, PREVIOUS_PREVIOUS_ACTION, SIMULATION_CONTEXT_DIM, STANDING,
 )
+from .symmetry import GO2_ACTOR_SYMMETRY
 
 
 class Go2ReferenceTaskModel:
     """真实采集与想象共用教师观测、残差状态、奖励和回合记忆。"""
 
     observation_term_dims = (3, 3, 3, 12, 12, 12)
+    actor_symmetry = GO2_ACTOR_SYMMETRY
 
     def __init__(self, cfg, default_joint_pos: Tensor, joint_limits: Tensor, surface, device="cpu"):
         self.parkour = cfg.terrain.mode == "parkour"
@@ -70,19 +73,18 @@ class Go2ReferenceTaskModel:
         foot_axis = torch.tensor((-.015, .015), device=self.device)
         self.foot_scan_points = torch.stack(torch.meshgrid(foot_axis, foot_axis, indexing="ij"), -1).reshape(-1, 2)
         self.heightmap_dim = self.scan_points.shape[0]
-        self.model_input_dim = PHYSICAL_DIM - 3 + 12 + 12 + 16 + self.heightmap_dim + 4
+        self.model_input_dim = PHYSICAL_DIM - 3 + 12 + 12 + SIMULATION_CONTEXT_DIM + self.heightmap_dim + 4
         noise = cfg.noise.noise_scales
         self.noise_amplitude = self.default_joint_pos.new_tensor(
             (noise.base_ang_vel,) * 3 + (noise.projected_gravity,) * 3 + (0.,) * 3
             + (noise.joint_pos,) * 12 + (noise.joint_vel,) * 12 + (0.,) * 12) * cfg.noise.noise_level
         self.spec = AlgorithmSpec(
             state_dim=PHYSICAL_DIM + 4, delta_dim=PHYSICAL_DIM - 45, action_dim=12,
-            observation_dim=45, privileged_dim=cfg.env.num_critic_obs, context_dim=PARKOUR_CONTEXT_DIM if self.parkour else CONTEXT_DIM,
+            observation_dim=45, privileged_dim=cfg.env.num_critic_obs, context_dim=CONTEXT_DIM,
             memory_dim=MEMORY_DIM, command_dim=3, heightmap_dim=self.heightmap_dim,
             history_length=cfg.env.num_obs_history,
-            semantic_id=("go2_proof_parkour_ae910b8_contact_events_residual_fk_v2" if self.parkour else
-                         "go2_proof_teacher_ae910b8_contact_events_residual_fk_v4"),
-            model_id="supermimic_proof_teacher_v3")
+            semantic_id=("go2_proof_parkour_ae910b8_contact_events_residual_fk_v3" if self.parkour else
+                         "go2_proof_teacher_ae910b8_contact_events_residual_fk_v5"))
 
     # ---------- 真实物理状态 ----------
 
@@ -102,13 +104,47 @@ class Go2ReferenceTaskModel:
         self.calf_geom_ids = torch.tensor(
             [[names.index(f"{leg}_calf_collision{index}") for index in (1, 2)] for leg in FOOT_NAMES],
             device=self.device)
-        self.actuator_ids = robot.indexing.ctrl_ids
+        compiled = env.sim.mj_model
+        joint_ids = [compiled.joint("robot/" + name).id for name in JOINT_NAMES]
+        actuator_for_joint = {int(joint): index for index, joint in enumerate(compiled.actuator_trnid[:, 0])}
+        self.actuator_ids = torch.tensor([actuator_for_joint[joint] for joint in joint_ids],
+                                         dtype=torch.long, device=self.device)
+        self.dof_ids = torch.tensor(compiled.jnt_dofadr[joint_ids].copy(), dtype=torch.long, device=self.device)
+        self.limb_body_ids = torch.tensor(
+            [compiled.body("robot/" + name.removesuffix("_joint")).id for name in JOINT_NAMES],
+            dtype=torch.long, device=self.device)
+        self.base_body_id = compiled.body("robot/base").id
+        self.simulation_model = env.sim.model
         ids = self.actuator_ids.cpu().numpy()
-        self.torque_limit_nominal = torch.tensor(env.sim.mj_model.actuator_forcerange[ids, 1].copy(),
+        self.torque_limit_nominal = torch.tensor(compiled.actuator_forcerange[ids, 1].copy(),
                                                 dtype=torch.float32, device=self.device)
         gain, bias = env.sim.model.actuator_gainprm, env.sim.model.actuator_biasprm
         self.actuator_gain = gain[:, self.actuator_ids, 0] if gain.ndim == 3 else gain[self.actuator_ids, 0]
         self.actuator_bias = bias[:, self.actuator_ids, :3] if bias.ndim == 3 else bias[self.actuator_ids, :3]
+        self.nominal_base_mass = torch.tensor(compiled.body_mass[self.base_body_id], dtype=torch.float32, device=self.device)
+        self.nominal_limb_mass = torch.tensor(compiled.body_mass[self.limb_body_ids.cpu().numpy()].copy(),
+                                              dtype=torch.float32, device=self.device)
+        self.nominal_kp = torch.tensor(compiled.actuator_gainprm[ids, 0].copy(), dtype=torch.float32, device=self.device)
+        self.nominal_kd = torch.tensor(-compiled.actuator_biasprm[ids, 2].copy(), dtype=torch.float32, device=self.device)
+        self.nominal_armature = torch.tensor(compiled.dof_armature[self.dof_ids.cpu().numpy()].copy(),
+                                             dtype=torch.float32, device=self.device)
+
+    def dynamics_context(self, ids):
+        """读取共享或逐环境展开的真实参数，按腿优先关节序归一化。"""
+        mass = self.simulation_model.body_mass
+        base_mass = (mass[ids, self.base_body_id, None] if mass.ndim == 2 else
+                     mass[self.base_body_id].expand(ids.numel(), 1))
+        limb_mass = mass[ids][:, self.limb_body_ids] if mass.ndim == 2 else mass[self.limb_body_ids].expand(ids.numel(), -1)
+        gain, bias = self.simulation_model.actuator_gainprm, self.simulation_model.actuator_biasprm
+        kp = gain[ids][:, self.actuator_ids, 0] if gain.ndim == 3 else gain[self.actuator_ids, 0].expand(ids.numel(), -1)
+        kd = -bias[ids][:, self.actuator_ids, 2] if bias.ndim == 3 else -bias[self.actuator_ids, 2].expand(ids.numel(), -1)
+        friction, armature = self.simulation_model.dof_frictionloss, self.simulation_model.dof_armature
+        friction = friction[ids][:, self.dof_ids] if friction.ndim == 2 else friction[self.dof_ids].expand(ids.numel(), -1)
+        armature = armature[ids][:, self.dof_ids] if armature.ndim == 2 else armature[self.dof_ids].expand(ids.numel(), -1)
+        return torch.cat(((base_mass - self.nominal_base_mass) / 1.5,
+                          limb_mass / self.nominal_limb_mass - 1., kp / self.nominal_kp - 1.,
+                          kd / self.nominal_kd - 1., friction / .2,
+                          (armature - self.nominal_armature) / .01), -1)
 
     def configure_collection_compile(self, *, enabled, backend):
         """只编译纯张量快照核，MjLab惰性属性和步号在eager边界解析。"""
@@ -128,14 +164,14 @@ class Go2ReferenceTaskModel:
             position, yaw, body_position, site_position,
             data.projected_gravity_b, data.root_link_lin_vel_w, data.root_link_ang_vel_b,
             data.joint_pos, data.default_joint_pos, data.joint_vel, data.joint_acc, data.site_lin_vel_w,
-            sensor.found, sensor.force, sensor.force_history, data.actuator_force,
+            sensor.found, sensor.force, sensor.force_history, data.qfrc_actuator,
             calf_history, base_history, sim.ctrl[:], sim.actuator_length[:], sim.actuator_velocity[:],
             data.root_link_quat_w)
 
     def _read_physical_tensors(self, position, yaw, body_position, site_position, gravity,
                                linear_velocity, angular_velocity, joint_position, default_joint,
                                joint_velocity, joint_acceleration, site_velocity, found, foot_force,
-                               foot_history, actuator_force, calf_history, base_history, control,
+                               foot_history, joint_torque, calf_history, base_history, control,
                                actuator_length, actuator_velocity, quaternion) -> Tensor:
         """纯张量坐标变换与拼接，输出独立于仿真存储的物理状态。"""
         limbs = (body_position[:, self.hip_ids], body_position[:, self.knee_ids], site_position[:, self.foot_ids])
@@ -156,7 +192,7 @@ class Go2ReferenceTaskModel:
         return torch.cat((height, gravity, yaw_rotate_inverse(linear_velocity, yaw), angular_velocity,
                           joint_position - default_joint, joint_velocity, *relative, position[:, :2], yaw[:, None],
                           joint_acceleration, site_velocity[:, self.foot_ids, :2].flatten(1), (found > 0).float(),
-                          foot_force.flatten(1), actuator_force, calf_force, base_force, computed_torque,
+                          foot_force.flatten(1), joint_torque, calf_force, base_force, computed_torque,
                           history_contact, stumble, calf_contact, quaternion), -1)
 
     def world_position(self, state: TaskState) -> Tensor:
@@ -195,7 +231,7 @@ class Go2ReferenceTaskModel:
     @staticmethod
     def simulation_context(state: TaskState) -> Tensor:
         return torch.cat((state.context[:, :1], state.context[:, CONTEXT_COM],
-                          state.context[:, CONTEXT_ENCODER_BIAS]), -1)
+                          state.context[:, CONTEXT_ENCODER_BIAS], state.context[:, CONTEXT_DYNAMICS]), -1)
 
     def model_input(self, state: TaskState, action: Tensor) -> Tensor:
         return self.model_input_from_heightmap(state, action, self.actor_heightmap(state))

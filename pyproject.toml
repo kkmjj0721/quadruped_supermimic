@@ -10,6 +10,10 @@ dependencies = [
     "torchvision==0.29.1",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["tests/supermimic"]
+pythonpath = ["."]
+
 [project.optional-dependencies]
 cpu = ["torch==2.14.1", "torchvision==0.29.1"]
 cu130 = ["torch==2.14.1", "torchvision==0.29.1"]

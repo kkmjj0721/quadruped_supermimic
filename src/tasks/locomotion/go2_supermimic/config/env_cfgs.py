@@ -22,6 +22,9 @@ def resolve_go2_supermimic_cfg(
         cfg.noise.add_noise = False
         cfg.terrain.curriculum = False
         cfg.teacher.exteroceptive_dropout = 0.0
+        if cfg.terrain.mode == "parkour":
+            for name in ("x", "y", "yaw"):
+                cfg.reset.base_offset["pose_range"][name] = (0.0, 0.0)
     return cfg
 
 

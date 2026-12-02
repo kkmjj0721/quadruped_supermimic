@@ -59,10 +59,11 @@ class ObservationNorm(RunningNorm):
 # ---------- 教师策略 ----------
 
 class ProofTeacherActor(nn.Module):
-    """独立编码十帧本体与当前高程，在编码后按回合mask关闭外部感知。"""
+    """单次成对前向投影动作与有效速度，高程仍按回合mask关闭。"""
 
-    def __init__(self, spec, config, observation_term_dims):
+    def __init__(self, spec, config, observation_term_dims, symmetry):
         super().__init__()
+        self.model_id = spec.model_id
         self.observation_dim = spec.observation_dim
         self.observation_term_dims = tuple(observation_term_dims)
         self.history_length = spec.history_length
@@ -72,7 +73,7 @@ class ProofTeacherActor(nn.Module):
         self.height_latent_dim = config.height_latent_dim
         self.prop_encoder_hidden = tuple(config.prop_encoder_hidden)
         self.height_encoder_hidden = tuple(config.height_encoder_hidden)
-        self.velocity_dim = 3
+        self.velocity_dim = len(symmetry.velocity_signs)
         self.history_order = "frame_major_oldest_first"
         self.encoder_history_order = "term_major_oldest_first"
         self.input_order = "proprioceptive_latent_normalized_current_frame_masked_height_latent"
@@ -82,6 +83,12 @@ class ProofTeacherActor(nn.Module):
             current_indices.extend(range(offset + (self.history_length - 1) * width, offset + self.history_length * width))
             offset += self.history_length * width
         self.register_buffer("current_frame_indices", torch.tensor(current_indices, dtype=torch.long))
+        self.register_buffer("observation_permutation", torch.tensor(symmetry.observation_permutation, dtype=torch.long))
+        self.register_buffer("observation_signs", torch.tensor(symmetry.observation_signs, dtype=torch.float32))
+        self.register_buffer("heightmap_permutation", torch.tensor(symmetry.heightmap_permutation, dtype=torch.long))
+        self.register_buffer("action_permutation", torch.tensor(symmetry.action_permutation, dtype=torch.long))
+        self.register_buffer("action_signs", torch.tensor(symmetry.action_signs, dtype=torch.float32))
+        self.register_buffer("velocity_signs", torch.tensor(symmetry.velocity_signs, dtype=torch.float32))
         self.normalizer = ObservationNorm(self.observation_dim * self.history_length)
         self.prop_encoder = Mlp([self.observation_dim * self.history_length, *self.prop_encoder_hidden,
                                  self.prop_latent_dim], layer_norm=True)
@@ -99,31 +106,48 @@ class ProofTeacherActor(nn.Module):
         framed = history.reshape(-1, self.history_length, self.observation_dim)
         return torch.cat([term.flatten(1) for term in framed.split(self.observation_term_dims, dim=-1)], dim=-1)
 
+    def mirror_observation(self, values: Tensor) -> Tensor:
+        return values.index_select(-1, self.observation_permutation) * self.observation_signs
+
+    def mirror_action(self, values: Tensor) -> Tensor:
+        return values.index_select(-1, self.action_permutation) * self.action_signs
+
     @torch.no_grad()
     def update_statistics(self, history: Tensor):
-        """仅更新本体历史统计，高程与mask不作输入归一化。"""
-        self.normalizer.update(self.flatten_history(history))
+        """原历史与镜像成对更新总体统计，高程与mask不作归一化。"""
+        framed = history.reshape(-1, self.history_length, self.observation_dim)
+        paired = torch.cat((framed, self.mirror_observation(framed)), dim=0)
+        self.normalizer.update(self.flatten_history(paired))
 
     @torch.jit.export
     def encode(self, history: Tensor) -> tuple[Tensor, Tensor]:
-        """本体latent的前三维直接估计同一时刻机身xyz线速度。"""
-        latent = self.prop_encoder(self.normalizer(self.flatten_history(history)))
-        return latent, latent[:, :self.velocity_dim]
+        """只投影有效线速度，替换latent速度段，其余维度保留原分支。"""
+        framed = history.reshape(-1, self.history_length, self.observation_dim)
+        paired = torch.cat((framed, self.mirror_observation(framed)), dim=0)
+        latent = self.prop_encoder(self.normalizer(self.flatten_history(paired)))
+        original, mirrored = latent.chunk(2, dim=0)
+        velocity = .5 * (original[:, :self.velocity_dim] + mirrored[:, :self.velocity_dim] * self.velocity_signs)
+        return torch.cat((velocity, original[:, self.velocity_dim:]), dim=-1), velocity
 
     def forward(self, history: Tensor, heightmap: Tensor, mask: Tensor) -> Tensor:
-        """当前帧从同一归一化历史取出，高程latent经tanh后再乘mask。"""
-        normalized = self.normalizer(self.flatten_history(history))
+        """两支各自解码原latent，动作经群投影；不投影其它潜变量。"""
+        framed = history.reshape(-1, self.history_length, self.observation_dim)
+        paired = torch.cat((framed, self.mirror_observation(framed)), dim=0)
+        normalized = self.normalizer(self.flatten_history(paired))
         latent = self.prop_encoder(normalized)
         current = normalized.index_select(-1, self.current_frame_indices)
-        height = self.height_encoder(heightmap).tanh() * mask
-        return self.actor(torch.cat((latent, current, height), -1))
+        paired_heightmap = torch.cat((heightmap, heightmap.index_select(-1, self.heightmap_permutation)), dim=0)
+        height = self.height_encoder(paired_heightmap).tanh() * torch.cat((mask, mask), dim=0)
+        actions = self.actor(torch.cat((latent, current, height), -1))
+        original, mirrored = actions.chunk(2, dim=0)
+        return .5 * (original + self.mirror_action(mirrored))
 
 
 # ---------- 装配与价值网络 ----------
 
-def make_actor(spec, config, observation_term_dims):
+def make_actor(spec, config, observation_term_dims, symmetry):
     """装配唯一的PROOF高程图教师策略。"""
-    return ProofTeacherActor(spec, config, observation_term_dims)
+    return ProofTeacherActor(spec, config, observation_term_dims, symmetry)
 
 
 class Critic(nn.Module):

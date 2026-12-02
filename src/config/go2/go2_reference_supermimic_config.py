@@ -125,7 +125,7 @@ class Go2ReferenceCfg(BaseConfig):
         class noise_scales:
             """对称均匀噪声的半幅，单位与对应观测相同。"""
 
-            base_ang_vel = 0.2  # rad/s。
+            base_ang_vel = 0.1  # 角速度均匀噪声半幅，单位rad/s。
             projected_gravity = 0.05
             joint_pos = 0.01  # rad。
             joint_vel = 1.5  # rad/s。
@@ -251,13 +251,15 @@ class Go2ReferenceCfg(BaseConfig):
         heading_control_stiffness = 0.5
         rel_heading_envs = 1.0
         rel_standing_envs = 0.1
-        rel_forward_envs = 0.05
+        rel_forward_envs = 0.20
 
     class reward:
         """PROOF普通地形配方追加main的倾斜、站立关节速度与滑移项，各项乘一次控制周期。"""
 
         tracking_linear_variance = 0.25
-        tracking_angular_variance = 0.25
+        tracking_angular_variance = 0.10
+        straight_yaw_command_threshold = 0.05
+        straight_yaw_huber_delta = 0.01
         fall_angle = 1.5
         fall_softness_deg = 5.0  # 保留SuperMimic已有的想象倾角软失败。
         base_contact_threshold = 5.0
@@ -300,3 +302,4 @@ class Go2ReferenceCfg(BaseConfig):
             feet_slide = -2.5e-2
             is_alive = 0.1
             termination_penalty = -100.0
+            straight_yaw_huber = -0.5

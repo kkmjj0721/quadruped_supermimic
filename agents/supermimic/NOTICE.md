@@ -13,13 +13,13 @@
 | Muon＋Adam | [PartyMimic@69c53621](https://github.com/Roboparty/PartyMimic/tree/69c53621e6394f3c5dd7a923d0a93dcfcd1fb8eb)，`optim.py` | 保留当前矩阵分组、设备学习率、捕获方式；非有限值按原生优化器传播；actor所有Linear权重用Muon，偏置与LayerNorm参数用Adam，WM仅中间Linear用Muon，critic用Adam |
 | CUDA Graph及编译 | 项目既有`cuda_graph.py`、`compilation.py`，工程来源[BlinkMimic](https://github.com/fuyichen0725/blinkmimic/tree/d264658d6c9ce61fb52f9f0f8985a369f3ccc409)与[InstantTrack@b9512a9](https://github.com/Huy-Quang-Dao/instantTrack/tree/b9512a96d4e82e6ddea9a6de3b03276888bbcb2c) | 保留更新图、设备采样、整体监督／critic／返回编译、BF16、微批及frames回放；捕获或编译异常直接暴露，不静默降级 |
 
-`policy.py`仅保留`ProofTeacherActor`，不保留旧MoE路径。外部历史是逐帧旧到新，内部显式重排为作者逐观测项历史；高程只提供当前162点。`encode`的前三维速度由真实回放同一时刻标签监督，梯度与想象目标共同更新本体编码器；不使用想象速度作为监督标签。
+`policy.py`仅保留`ProofTeacherActor`，不保留旧MoE路径。外部历史是逐帧旧到新，内部显式重排为作者逐观测项历史；高程只提供当前162点。`encode`的前三维速度由真实回放同一时刻标签监督，梯度与想象目标共同更新本体编码器；不使用想象速度作为监督标签。路线A通过任务提供的通用镜像描述符作2B动作与速度群投影，成对更新本体归一化统计；Go2排列、观测切分和高程尺寸定义均留在任务mdp，不硬编码到算法。
 
-世界模型输入350维（包含四足净空），三个隐藏层使用Linear／LayerNorm／SiLU，输出102维；其中原97维学习物理转移，新增5维学习任意足绊脚与四条小腿接触事件，不学习总奖励头。监督与想象均在当前预测位姿查询地形及足净空，不再读取记录位姿的FP16地图。actor想象保留地形导数；critic沿用原有地形起伏停止梯度、机身高度保留导数的约定。这些是本项目SuperMimic适配，并非PROOF PPO中的原有机制。
+当前Go2世界模型输入411维（包含四足净空与77维仿真上下文），三个隐藏层使用Linear／LayerNorm／SiLU，输出102维；其中原97维学习物理转移，新增5维学习任意足绊脚与四条小腿接触事件，不学习总奖励头。监督与想象均在当前预测位姿查询地形及足净空，不再读取记录位姿的FP16地图。actor想象保留地形导数；critic沿用原有地形起伏停止梯度、机身高度保留导数的约定。这些是本项目SuperMimic适配，并非PROOF PPO中的原有机制。
 
-真实接触由MjLab子步传感器记录；想象使用监督接触概率及已有最大持续耦合计时，last-air/last-contact及落地概率用于作者奖励。任意足绊脚和四条小腿接触在真实端按官方阈值生成标签，新增logit采用未加类别权重的BCE监督，想象奖励读取其概率，不再阈值判定回归接触力。这是可微近似，不宣称是接触事件的无偏期望。新模型与部署格式分别为`supermimic_proof_teacher_v3`与`supermimic_proof_teacher_policy_v1`，加载严格校验，旧v2教师与MoE格式不兼容。
+真实接触由MjLab子步传感器记录；想象使用监督接触概率及已有最大持续耦合计时，last-air/last-contact及落地概率用于作者奖励。任意足绊脚和四条小腿接触在真实端按官方阈值生成标签，新增logit采用未加类别权重的BCE监督，想象奖励读取其概率，不再阈值判定回归接触力。这是可微近似，不宣称是接触事件的无偏期望。新模型与部署格式分别为`supermimic_proof_teacher_v4`与`supermimic_proof_teacher_policy_v1`，加载严格校验，旧v3/v2教师与MoE格式不兼容。
 
-本项目另设独立FP32终止事件头（350→256→128→1），以包含终态的一步均匀回放监督机身接触logit，独立Adam与世界模型同步调度；想象保留输入导数并与任务失败合并。逐样本动作梯度裁剪只挂在想象路径，地板按完整想象批量缩放。上述属于本项目Parkour实验后的工程选择，新主线原生350维Rough到Parkour训练仍需单独验证。
+本项目另设独立FP32终止事件头（411→256→128→1），以包含终态的一步均匀回放监督机身接触logit，独立Adam与世界模型同步调度；想象保留输入导数并与任务失败合并。逐样本动作梯度裁剪只挂在想象路径，地板按完整想象批量缩放。上述属于本项目Parkour实验后的工程选择，路线A统一Flat/Rough/Parkour的411维输入以支持严格热启动；Round3既有实验与本次主线短时工程验收分开记录，不以接口验证代替行为达标。
 
 PROOF及Z_RL原始BSD许可分别保留在 [LICENSE_proof](LICENSE_proof) 与 [LICENSE_z_rl](LICENSE_z_rl)。原世界模型／优化器的MIT许可继续保留如下。
 

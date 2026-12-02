@@ -7,7 +7,7 @@ from .go2_reference_supermimic_config import Go2ReferenceCfg
 
 
 class ParkourRewardScales:
-    """严格采用参考项目的二阶段二十三项奖励权重。"""
+    """保留参考二阶段二十三项权重，并追加路线A直行偏航项。"""
 
     track_lin_vel_xy_exp = 1.5
     track_ang_vel_z_exp = 1.0
@@ -32,6 +32,7 @@ class ParkourRewardScales:
     stuck = -1.0
     cheat = -1.0
     volume_points_penetration = -2.0
+    straight_yaw_huber = -0.5
 
 
 def parkour_config(source: Go2ReferenceCfg) -> Go2ReferenceCfg:
@@ -61,7 +62,7 @@ def parkour_config(source: Go2ReferenceCfg) -> Go2ReferenceCfg:
     cfg.commands.zero_probability_start = cfg.commands.zero_probability_end = 0.0
     cfg.commands.stages = []
     cfg.reset.base_offset = {
-        "pose_range": {"x": (-0.25, 0.25), "y": (-0.2, 0.2), "z": (0.0, 0.10), "yaw": (-0.3, 0.3)},
+        "pose_range": {"x": (-0.10, 0.10), "y": (-0.10, 0.10), "z": (0.0, 0.10), "yaw": (-0.10, 0.10)},
         "velocity_range": {},
     }
     cfg.reset.joint_scale_range = (0.7, 1.3)

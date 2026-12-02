@@ -36,6 +36,7 @@ def _prepare_policy(actor, iteration, metadata):
     }
     information = {
         **metadata, "format": "supermimic_proof_teacher_policy_v1",
+        "model_id": module.model_id,
         "iteration": iteration,
         "input_names": ["obs_history", "heightmap", "exteroceptive_mask"],
         "output_name": "actions", "dtype": "float32",
@@ -49,7 +50,23 @@ def _prepare_policy(actor, iteration, metadata):
         "history_reset": "repeat_initial_frame",
         "normalization": {"statistics_in_graph": True, "proprioception": "empirical_population_std",
                           "formula": "(x-mean)/(sqrt(var)+1e-2)", "initial_count": 0,
+                          "statistics_update": "paired_original_and_reflected_history",
                           "current_frame": "select_normalized_term_history", "heightmap": "none", "mask": "none"},
+        "actor_symmetry": {
+            "observation_permutation": module.observation_permutation.tolist(),
+            "observation_signs": module.observation_signs.tolist(),
+            "heightmap_permutation": module.heightmap_permutation.tolist(),
+            "action_permutation": module.action_permutation.tolist(),
+            "action_signs": module.action_signs.tolist(),
+            "velocity_signs": module.velocity_signs.tolist(),
+        },
+        "equivariance": {
+            "group": "left_right_reflection_C2",
+            "action_projection": "0.5 * (actor(h, z, m) + mirror_action(actor(mirror_obs(h), mirror_height(z), m)))",
+            "velocity_projection": "0.5 * (velocity(h) + mirror_velocity(velocity(mirror_obs(h))))",
+            "actor_latents": "each_branch_uses_unprojected_latent",
+            "encode_latent": "replace_velocity_columns_only_keep_original_remaining_columns",
+        },
         "action_semantics": "unscaled_joint_position_offsets", "action_transform": "identity",
         "actor_input_order": module.input_order,
         "actor_input_dim": module.actor_input_dim,
