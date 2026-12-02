@@ -116,7 +116,7 @@ def parkour_terrain_cfg():
                 apply_edge_half_wall=0.5,
                 proportion=0.1,
                 wall_height_range=(0.2, 0.45),
-                wall_width_range=(0.2, 0.4),
+                wall_width_range=(0.05, 0.4),
                 wall_length_range=(6.0, 7.0),
                 spacing_range=(1.0, 1.5),
                 center_platform_width_range=(1.5, 1.8),

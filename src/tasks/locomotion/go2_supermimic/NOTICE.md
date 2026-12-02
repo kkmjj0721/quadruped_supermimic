@@ -31,7 +31,7 @@ Go2资产、执行器PD、动作尺度、物理随机化、命令采样、行走
 
 `mdp/parkour.py`、`parkour_terrains.py`、二阶段命令、课程和奖励，以及 `src/config/go2/go2_parkour_config.py` 对齐同一 `proof-loco@ae910b8` 的 Parkour 配方，原二阶段23项外追加路线A直行项，共24项；普通阶段的三个附加奖励在二阶段停用。离线几何、粗糙度和锐边源于 [LocoLab@37e567d](https://github.com/syw-robotics/LocoLab/tree/37e567d81ec0198a8984b5c5650cd4489d3a56d3)，纯几何原语源于 IsaacLab v2.3.0，代码和 BSD 许可位于 `tools/parkour_terrain/`。运行时仅读取打包资产，无 IsaacLab 依赖。
 
-按用户要求，训练与离线构建统一使用当前九族地形与十级难度，移除离散障碍及金字塔上、下坡，默认布局为十行二十列；九族列数依次为金字塔上阶梯1、金字塔下阶梯2、直行上阶梯1、直行下阶梯1、跨栏2、沟壑6、攀爬4、高落差下阶梯1、梅花桩2。权重总和为1.00，梅花桩权重0.10；跨栏权重为来源值的两倍。沟壑六列中后三列的岛屿高度偏移由±5cm改为±15cm（相对中央平台），其余非梅花桩几何参数保持来源值。标准资产 `proof_parkour_17.npz` 使用当前地图，旧预设、离散障碍及金字塔坡生成器已删除；规范族号不重排，stepping_stones位于末尾。
+按用户要求，训练与离线构建统一使用当前九族地形与十级难度，移除离散障碍及金字塔上、下坡，默认布局为十行二十列；九族列数依次为金字塔上阶梯1、金字塔下阶梯2、直行上阶梯1、直行下阶梯1、跨栏2、沟壑6、攀爬4、高落差下阶梯1、梅花桩2。权重总和为1.00，梅花桩权重0.10；跨栏权重为来源值的两倍。沟壑六列中后三列的岛屿高度偏移由±5cm改为±15cm（相对中央平台），跨栏沿前进方向的主体厚度按用户要求随难度由40cm减至5cm，边缘半厚栏取对应主体厚度的一半；其余未说明的非梅花桩几何参数保持来源值。标准资产 `proof_parkour_17.npz` 使用当前地图，旧预设、离散障碍及金字塔坡生成器已删除；规范族号不重排，stepping_stones位于末尾。
 
 梅花桩离线实现 `tools/parkour_terrain/stepping_stones.py` 改编自 [terrain-grounded-imagination@a64911f](https://github.com/leggedrobotics/terrain-grounded-imagination/blob/a64911fea91848189f4863af8ae004c2e376836c/tgi_anymal/src/tgi_anymal/env/terrains.py#L15-L88)，原版权2026 ETH Zurich，MIT许可副本见 `tools/parkour_terrain/LICENSE_TGI`。按用户要求重新标定Go2十级参数：名义桩边长40→15cm、前后基准间隙10→50cm、左右基准间隙10→25cm、单轴扰动±2→±5cm、桩顶高度±1→±6cm；边长／间隙／扰动同比缩放以铺满8m。纵向中央平台取接近2m且与纵向格数同奇偶的格数，横向排数独立取带宽至少2m的最小整数，绕中央对称排布；边排不横移，与出生平台严格等宽。取消虚拟底，统一使用1.5–2.5m深实体底，感知和碰撞共用真实表面；从锐边族与裁剪区移除梅花桩，保留gap式掉坑终止、前向命令及高程可见性。v4资产保留 `column_variants` 列变体元数据，删除虚拟底和独立碰撞探针字段。来源ANYmal-D／IsaacLab3／Newton与本项目Go2／MuJoCo不同，此修改为用户授权适配，不是原参数复现；训练通行与性能尚需实测。
 
