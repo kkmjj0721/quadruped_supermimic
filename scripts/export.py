@@ -17,10 +17,6 @@ import sys
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.runtime import configure_dependency_warnings
-
-configure_dependency_warnings()
-
 
 def main() -> None:
     """读取检查点与同目录任务快照，按显式命令生成部署文件。"""

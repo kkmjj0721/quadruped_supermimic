@@ -12,7 +12,7 @@ from pathlib import Path
 import torch
 
 from agents.supermimic.config import SuperMimicConfig
-from agents.supermimic.interfaces import AlgorithmSpec
+from agents.supermimic.interfaces import MODEL_ID, AlgorithmSpec
 from agents.supermimic.export import export_policy
 from agents.supermimic.policy import make_actor
 from src.config.go2.go2_reference_supermimic_config import Go2ReferenceCfg
@@ -45,8 +45,7 @@ def build_playback_policy(source: PlaybackSource, adapter) -> torch.nn.Module:
 
 def checkpoint_actor(checkpoint: dict):
     """只装配actor，以严格权重加载核对网络结构和维度。"""
-    if (checkpoint["format"] != "supermimic_proof_teacher_v4"
-            or checkpoint["spec"]["model_id"] != "supermimic_proof_teacher_v4"):
+    if checkpoint["format"] != MODEL_ID:
         raise ValueError("Incompatible SuperMimic velocity-policy checkpoint format")
     spec = AlgorithmSpec(**checkpoint["spec"])
     algorithm = SuperMimicConfig(**checkpoint["config"])
@@ -60,11 +59,11 @@ def export_checkpoint(checkpoint_path: str | Path, directory: str | Path, *, ite
     """读取检查点与任务快照，离线导出PT/ONNX/JSON三件套。"""
     path = Path(checkpoint_path).expanduser().resolve()
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
-    actor, algorithm = checkpoint_actor(checkpoint)
+    actor, _ = checkpoint_actor(checkpoint)
     cfg, _ = load_task_config(path.parent / "task_config.json")
     iteration = checkpoint["iteration"] if iteration is None else iteration
     from .deployment import deployment_metadata
 
-    metadata = deployment_metadata(cfg, algorithm=algorithm)
+    metadata = deployment_metadata(cfg)
     metadata["source_network_precision"] = "bf16" if checkpoint["execution"]["actor_bf16"] else "fp32"
     return export_policy(actor, Path(directory).expanduser().resolve(), iteration=iteration, metadata=metadata)

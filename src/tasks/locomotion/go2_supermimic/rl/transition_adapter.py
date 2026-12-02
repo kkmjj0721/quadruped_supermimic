@@ -13,6 +13,7 @@ from mjlab.envs import ManagerBasedRlEnv
 
 from agents.supermimic.compilation import compile_kernel
 from agents.supermimic.interfaces import EnvStep
+from src.config.go2.go2_reference_supermimic_config import Go2ReferenceCfg
 
 from .constant_graph import configure_reset_constant_graph
 from .mjlab_step import step_manual_reset
@@ -39,7 +40,7 @@ class Go2TransitionAdapter:
 
     # ---------- 初始化 ----------
 
-    def __init__(self, cfg=None, *, device="cpu", play=False, render_mode=None, terrain_mode=None, num_envs=None,
+    def __init__(self, cfg, *, device="cpu", play=False, render_mode=None, terrain_mode=None, num_envs=None,
                  video_height=None, video_width=None, no_terminations=False):
         self.cfg = resolve_go2_supermimic_cfg(cfg, play=play, terrain_mode=terrain_mode)
         if num_envs is not None:
@@ -69,8 +70,8 @@ class Go2TransitionAdapter:
         self.map.bind(terrain.terrain_origins)
         self.surface = (PlaneSurface(device=self.device) if self.cfg.terrain.mode == "flat" else
                         TerrainSurface.from_model(self.raw_env.sim.mj_model, self.device, terrain_map=self.map))
-        self.task = Go2ReferenceTaskModel(self.cfg, self.robot.data.default_joint_pos[0].clone(),
-                              self.robot.data.soft_joint_pos_limits[0].clone(), self.surface, device=self.device)
+        self.task = Go2ReferenceTaskModel(self.cfg, self.robot.data.default_joint_pos[0],
+                              self.robot.data.soft_joint_pos_limits[0], self.surface, device=self.device)
         self.task.bind_env(self.raw_env)
         self.foot_geom_id = self.raw_env.sim.mj_model.geom("robot/FL_foot_collision").id
         self.base_body_id = self.task.base_body_id
@@ -176,7 +177,7 @@ class Go2TransitionAdapter:
             reset_state.command.copy_(self._play_commands[ids])
             reset_state.memory[:, COMMAND_OVERRIDE] = 1
         if self._state is None:
-            self._state = reset_state.detached_clone()
+            self._state = reset_state
         else:
             self._state.data[ids] = reset_state.data
         self.terrain_curriculum.reset(ids, self.robot.data.root_link_pos_w[ids, :2])
@@ -240,7 +241,8 @@ class Go2TransitionAdapter:
         # reset只写新内部副本，final和调用方持有的旧next_state始终独立。
         self._state = final.detached_clone()
         done_ids = (terminated | truncated).nonzero().flatten()
-        self.terrain_curriculum.update(self.raw_env, done_ids, before.command)
+        if done_ids.numel():
+            self.terrain_curriculum.update(self.raw_env, done_ids, before.command)
         self.terrain_curriculum.advance(before.command, self.robot.data.heading_w, self.step_dt)
         episode_metrics = {}
         if done_ids.numel():
@@ -278,5 +280,6 @@ class Go2TransitionAdapter:
 def make_go2_supermimic_env(cfg=None, *, device="cpu", play=False, render_mode=None,
                            video_height=None, video_width=None, no_terminations=False):
     """创建可直接交给SuperMimicRunner的真实Go2采集环境。"""
+    cfg = cfg if cfg is not None else Go2ReferenceCfg()
     return Go2TransitionAdapter(cfg, device=device, play=play, render_mode=render_mode,
                                 video_height=video_height, video_width=video_width, no_terminations=no_terminations)

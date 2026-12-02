@@ -69,10 +69,8 @@ class CapturedUpdate:
 class CudaGraphLearner(Learner):
     """复用唯一学习实现，整轮采样与更新由runner捕获。"""
 
-    def __init__(self, task, actor, model, critic, event_head, config, execution=None):
+    def __init__(self, task, actor, model, critic, event_head, config, execution):
         self.device = next(model.parameters()).device
-        self.graph_generation = 0
-        self.model_graph_generation = 0
         super().__init__(task, actor, model, critic, event_head, config, execution)
         self.actor_optimizer = self._make_optimizer("actor", capturable=True)
         self.critic_optimizer = self._make_optimizer("critic", capturable=True)
@@ -89,7 +87,7 @@ class CudaGraphLearner(Learner):
             group["lr"] = reference
 
     def load_optimizer_state_dict(self, name, data):
-        """恢复时保留设备学习率地址，避免重放使用旧常量或旧优化器状态。"""
+        """恢复时保留设备学习率地址；已捕获图由调用方显式失效或重建。"""
         optimizer = getattr(self, name + "_optimizer")
         if isinstance(optimizer, MuonAdam):
             optimizer.load_state_dict(data)
@@ -101,8 +99,3 @@ class CudaGraphLearner(Learner):
             for group, reference in zip(optimizer.param_groups, references, strict=True):
                 reference.copy_(torch.as_tensor(group["lr"], device=self.device))
                 group["lr"] = reference
-        # 加载替换状态存储，按受影响优化器失效图地址。
-        if name in ("model", "event"):
-            self.model_graph_generation += 1
-        else:
-            self.graph_generation += 1

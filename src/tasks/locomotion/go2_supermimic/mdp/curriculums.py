@@ -75,7 +75,7 @@ class TerrainCurriculum:
 
     def update(self, env, ids, command):
         """结算已结束回合；当前结束步的命令积分在此之后推进。"""
-        if not self.enabled or ids.numel() == 0:
+        if not self.enabled:
             return
         terrain = env.scene.terrain
         position = env.scene["robot"].data.root_link_pos_w[ids, :2]
@@ -90,9 +90,6 @@ class TerrainCurriculum:
                                   + command[ids, :2].norm(dim=-1) * time_left.clamp_min(0))
             move_up = (terrain_distance > self.map.size[0] / 2) & (commanded_distance >= 1.0)
             move_down = (distance < commanded_distance * 0.5) & ~move_up
-        has_episode = (env.episode_length_buf[ids] > 0) & (env.common_step_counter > 0)
-        move_up &= has_episode
-        move_down &= has_episode
         # 使用原生API保留最高级随机回落及最低等级截零的来源行为。
         terrain.terrain_levels[ids] = self.levels[ids]
         terrain.update_env_origins(ids, move_up, move_down)

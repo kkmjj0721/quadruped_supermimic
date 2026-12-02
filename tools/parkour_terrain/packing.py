@@ -1,5 +1,5 @@
 # Copyright (c) 2026-2027 zh
-"""内容：将官方几何转换为盒体、原高度场和精确凸棱柱，补齐接缝并保存独立真值探针。"""
+"""内容：将官方几何转换为盒体、原高度场和精确凸棱柱，补齐接缝并打包生产地形。"""
 
 import random
 from copy import deepcopy
@@ -133,14 +133,35 @@ def upward_grid(mesh):
     return heights
 
 
-def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
-    """保留官方列分配与逐列随机流，动态支持行列数及地块尺寸。"""
+def source_tiles(seed, terrain_cfg, num_rows=10, num_cols=20):
+    """按官方列分配和随机流生成转换前网格，供资产转换与独立几何验证使用。"""
     random.seed(seed)
     np.random.seed(seed)
     rng = np.random.default_rng(seed)
     names = list(terrain_cfg.sub_terrains)
     weights = np.asarray([terrain_cfg.sub_terrains[name].proportion for name in names])
     columns = np.searchsorted(np.cumsum(weights / weights.sum()), np.arange(num_cols) / num_cols + 0.001)
+    for col, family_id in enumerate(columns):
+        family = names[family_id]
+        cfg = deepcopy(terrain_cfg.sub_terrains[family])
+        variant = 0
+        # 按同族列序均分参数变体，运行时仍使用原地形族号。
+        if family in terrain_cfg.column_overrides:
+            overrides = terrain_cfg.column_overrides[family]
+            variant = np.count_nonzero(columns[:col] == family_id) * len(overrides) // np.count_nonzero(columns == family_id)
+            vars(cfg).update(overrides[variant])
+        cfg.size = terrain_cfg.size
+        cfg.seed, cfg.column = seed, col
+        cfg.horizontal_scale, cfg.vertical_scale = terrain_cfg.horizontal_scale, terrain_cfg.vertical_scale
+        cfg.slope_threshold = terrain_cfg.slope_threshold
+        for row in range(num_rows):
+            difficulty = (row + rng.uniform()) / num_rows
+            meshes, origin = cfg.function(difficulty, cfg)
+            yield row, col, family, variant, cfg, difficulty, meshes, origin
+
+
+def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
+    """将源网格转换为碰撞几何、出生点与锐边，动态支持行列数及地块尺寸。"""
     data = {
         "format_version": np.array("proof_parkour_asset_v4"),
         "seed": np.array(seed),
@@ -149,80 +170,50 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
         "patch_size": np.array(terrain_cfg.size, dtype=np.float64),
         "border_width": np.array(terrain_cfg.border_width, dtype=np.float64),
         "edge_radius": np.array(terrain_cfg.edge_radius, dtype=np.float64),
-        "columns": np.asarray(names)[columns],
+        "columns": np.empty(num_cols, dtype=np.asarray(list(terrain_cfg.sub_terrains)).dtype),
         "column_variants": np.zeros(num_cols, dtype=np.int64),
     }
-    probe_rng = np.random.default_rng(722)
-    # 官方基线沿用历史非整数分米探针；坐标不消费地形生成随机流。
-    probe_nodes = [np.arange(1, round(extent / 0.02)) for extent in terrain_cfg.size]
-    if terrain_cfg.size[0] == terrain_cfg.size[1]:
-        nodes = probe_nodes[0]
-        probe_xy = probe_rng.choice(nodes[nodes % 5 != 0], size=(32, 2)) * 0.02
-    else:
-        probe_xy = np.column_stack([probe_rng.choice(nodes[nodes % 5 != 0], size=32) * 0.02 for nodes in probe_nodes])
-    reference_z = np.empty((num_rows, num_cols, len(probe_xy)))
     origins = np.empty((num_rows, num_cols, 3))
     difficulties = np.empty((num_rows, num_cols))
     edge_meshes = []
     half = np.asarray((num_rows, num_cols)) * terrain_cfg.size / 2
-    for col, family_id in enumerate(columns):
-        family = names[family_id]
-        cfg = deepcopy(terrain_cfg.sub_terrains[family])
-        # 按同族列序均分参数变体，运行时仍使用原地形族号。
-        if family in terrain_cfg.column_overrides:
-            overrides = terrain_cfg.column_overrides[family]
-            index = np.count_nonzero(columns[:col] == family_id) * len(overrides) // np.count_nonzero(columns == family_id)
-            vars(cfg).update(overrides[index])
-            data["column_variants"][col] = index
-        cfg.size = terrain_cfg.size
-        cfg.seed, cfg.column = seed, col
-        cfg.horizontal_scale, cfg.vertical_scale = terrain_cfg.horizontal_scale, terrain_cfg.vertical_scale
-        cfg.slope_threshold = terrain_cfg.slope_threshold
-        for row in range(num_rows):
-            difficulty = (row + rng.uniform()) / num_rows
-            difficulties[row, col] = difficulty
-            meshes, origin = cfg.function(difficulty, cfg)
-            origins[row, col] = origin
-            whole = trimesh.util.concatenate(meshes)
-            start = np.column_stack((probe_xy, np.full(len(probe_xy), whole.bounds[1, 2] + 1.0)))
-            xyz, ray_ids, _ = whole.ray.intersects_location(
-                start, np.tile((0.0, 0.0, -1.0), (len(start), 1)), multiple_hits=False
-            )
-            assert len(ray_ids) == len(start), f"Missing reference ray hit at row {row}, column {col}"
-            reference_z[row, col, ray_ids] = xyz[:, 2]
-            key = f"r{row}c{col}"
-            pieces, top_triangles, bottom_planes = [], [], []
-            for mesh in meshes:
-                lower, upper = mesh.bounds
-                if np.any(upper[:2] == lower[:2]):
-                    continue
-                if "source_height_field" in mesh.metadata:
-                    rectangles, triangles, bottoms = exact_heightfield_parts(mesh, cfg)
-                    top_triangles.append(triangles)
-                    bottom_planes.append(bottoms)
-                else:
-                    heights = upward_grid(mesh)
-                    bottom = float(lower[2])
-                    if lower[2] == upper[2]:
-                        bottom = min(-4.0, float(heights.max()) - 0.01)
-                    rectangles = [((*lower[:2], *upper[:2]), heights, bottom)]
-                for bounds, heights, bottom in rectangles:
-                    top = float(heights.max())
-                    field_id = -1
-                    if np.ptp(heights) > 0:
-                        field_id = len(pieces)
-                        data[f"{key}f{field_id}"] = heights
-                    pieces.append((*bounds, bottom, top, field_id))
-            data[key] = np.asarray(pieces, dtype=np.float64).reshape(-1, 7)
-            data[key + "t"] = np.concatenate(top_triangles) if top_triangles else np.empty((0, 3, 3), dtype=np.float64)
-            data[key + "b"] = np.concatenate(bottom_planes) if bottom_planes else np.empty(0, dtype=np.float64)
-            if family in CROPS:
-                for part in meshes:
-                    part.face_attributes["exclude_virtual_obstacle"] = np.zeros(len(part.faces), dtype=bool)
-                mesh = select_mesh_region(trimesh.util.concatenate(meshes), CROPS[family], origin)
-                mesh.apply_translation((row * terrain_cfg.size[0] - half[0], col * terrain_cfg.size[1] - half[1], 0))
-                edge_meshes.append(mesh)
-        print(f"Packed column {col + 1}/{num_cols} ({family})", flush=True)
+    for row, col, family, variant, cfg, difficulty, meshes, origin in source_tiles(seed, terrain_cfg, num_rows, num_cols):
+        data["columns"][col], data["column_variants"][col] = family, variant
+        difficulties[row, col], origins[row, col] = difficulty, origin
+        key = f"r{row}c{col}"
+        pieces, top_triangles, bottom_planes = [], [], []
+        for mesh in meshes:
+            lower, upper = mesh.bounds
+            if np.any(upper[:2] == lower[:2]):
+                continue
+            if "source_height_field" in mesh.metadata:
+                rectangles, triangles, bottoms = exact_heightfield_parts(mesh, cfg)
+                top_triangles.append(triangles)
+                bottom_planes.append(bottoms)
+            else:
+                heights = upward_grid(mesh)
+                bottom = float(lower[2])
+                if lower[2] == upper[2]:
+                    bottom = min(-4.0, float(heights.max()) - 0.01)
+                rectangles = [((*lower[:2], *upper[:2]), heights, bottom)]
+            for bounds, heights, bottom in rectangles:
+                top = float(heights.max())
+                field_id = -1
+                if np.ptp(heights) > 0:
+                    field_id = len(pieces)
+                    data[f"{key}f{field_id}"] = heights
+                pieces.append((*bounds, bottom, top, field_id))
+        data[key] = np.asarray(pieces, dtype=np.float64).reshape(-1, 7)
+        data[key + "t"] = np.concatenate(top_triangles) if top_triangles else np.empty((0, 3, 3), dtype=np.float64)
+        data[key + "b"] = np.concatenate(bottom_planes) if bottom_planes else np.empty(0, dtype=np.float64)
+        if family in CROPS:
+            for part in meshes:
+                part.face_attributes["exclude_virtual_obstacle"] = np.zeros(len(part.faces), dtype=bool)
+            mesh = select_mesh_region(trimesh.util.concatenate(meshes), CROPS[family], origin)
+            mesh.apply_translation((row * terrain_cfg.size[0] - half[0], col * terrain_cfg.size[1] - half[1], 0))
+            edge_meshes.append(mesh)
+        if row == num_rows - 1:
+            print(f"Packed column {col + 1}/{num_cols} ({family})", flush=True)
     close_seams(data)
     if edge_meshes:
         mesh = trimesh.util.concatenate(edge_meshes)
@@ -230,5 +221,5 @@ def pack(seed, terrain_cfg, num_rows=10, num_cols=20):
         edges = detect_edges(mesh)
     else:
         edges = np.empty((0, 2, 3), dtype=np.float32)
-    data.update(origins=origins, difficulties=difficulties, edges=edges, probe_xy=probe_xy, reference_z=reference_z)
+    data.update(origins=origins, difficulties=difficulties, edges=edges)
     return data

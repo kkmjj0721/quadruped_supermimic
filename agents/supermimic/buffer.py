@@ -117,7 +117,6 @@ class Replay:
             # 上界随每次重放变化；FP64量化保持近似均匀分布，随机流不同于randint。
             bound = self.size_device - horizon
             logical = (torch.rand(batch, dtype=torch.float64, device=self.device) * bound).long()
-            logical = logical.clamp_max(bound - 1)
             absolute = self.clock_device - self.size_device + logical
         else:
             logical = (torch.randint(0, self.size - horizon, (batch,), device=self.device) if horizon

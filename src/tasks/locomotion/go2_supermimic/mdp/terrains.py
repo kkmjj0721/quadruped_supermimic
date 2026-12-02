@@ -113,7 +113,6 @@ class PlaneSurface:
     def __init__(self, device="cpu", height=0.0):
         self.device = torch.device(device)
         self.elevation = float(height)
-        self.geometry_hash = hashlib.sha256(f"plane/{self.elevation}".encode()).hexdigest()
 
     def height(self, xy):
         return xy.sum(-1) * 0 + self.elevation

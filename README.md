@@ -64,7 +64,7 @@ uv run --no-sync python scripts/play.py Unitree-Go2-SuperMimic-Parkour \
   --checkpoint-file '<Parkour实验目录>/model_10000.pt' --num-envs 20
 ```
 
-查看器默认自动选择 MuJoCo 窗口或 Viser 浏览器界面，也可通过 `--viewer native` / `--viewer viser` 指定。添加 `--video True` 可将录像保存到实验目录的 `videos/play/`；无检查点的零动作／随机动作录像保存在当前目录的 `videos/play/`。
+查看器默认使用 Viser 浏览器界面；本地 MuJoCo 窗口通过 `--viewer native` 显式选择。添加 `--video True` 可将录像保存到实验目录的 `videos/play/`；无检查点的零动作／随机动作录像保存在当前目录的 `videos/play/`。
 
 没有检查点时，可用 `--agent zero --num-envs 1` 查看环境。SuperMimic 播放需要保留检查点同目录的 `task_config.json`。完整参数可在训练或播放命令后添加 `--help` 查看。
 

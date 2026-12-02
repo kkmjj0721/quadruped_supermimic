@@ -1,7 +1,7 @@
 # Copyright (c) 2026-2027 zh
 """
 内容：
-    无 IsaacLab 依赖地构建 PROOF Parkour 碰撞地形、出生点、虚拟锐边和真值探针。
+    无 IsaacLab 依赖地构建 PROOF Parkour 碰撞地形、出生点和虚拟锐边。
 用法：
     .venv/bin/python tools/build_proof_parkour_terrain.py --seed 17
     .venv/bin/python tools/build_proof_parkour_terrain.py --seed 42 --num-rows 4 --num-cols 6 --output logs/parkour_4x6.npz

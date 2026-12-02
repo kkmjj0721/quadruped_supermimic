@@ -10,10 +10,10 @@ from ..go_supermimic_env_cfg import make_go2_supermimic_env_cfg
 
 
 def resolve_go2_supermimic_cfg(
-    go2_cfg: Go2ReferenceCfg | None = None, *, play: bool = False, terrain_mode: str | None = None,
+    go2_cfg: Go2ReferenceCfg, *, play: bool = False, terrain_mode: str | None = None,
 ) -> Go2ReferenceCfg:
     """原地覆盖任务参数，adapter与纯Tensor任务共享同一配置。"""
-    cfg = go2_cfg if go2_cfg is not None else Go2ReferenceCfg()
+    cfg = go2_cfg
     if terrain_mode == "parkour" and cfg.terrain.mode != "parkour":
         cfg = parkour_config(cfg)
     if terrain_mode is not None:
@@ -29,6 +29,7 @@ def resolve_go2_supermimic_cfg(
 
 
 def _make_env_cfg(play, go2_cfg, terrain_mode, terrain_map):
+    go2_cfg = go2_cfg if go2_cfg is not None else Go2ReferenceCfg()
     cfg = resolve_go2_supermimic_cfg(go2_cfg, play=play, terrain_mode=terrain_mode)
     env_cfg = make_go2_supermimic_env_cfg(cfg, terrain_map=terrain_map)
     if play:

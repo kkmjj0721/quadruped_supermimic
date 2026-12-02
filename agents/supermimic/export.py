@@ -19,6 +19,8 @@ def _prepare_policy(actor, iteration, metadata):
     for layer in module.modules():
         if isinstance(layer, Mlp):
             layer.use_bf16 = False
+    statistics_update = "paired_original_and_reflected_history"
+    velocity_projection = "0.5 * (velocity(h) + mirror_velocity(velocity(mirror_obs(h))))"
     encoder = {
         "type": "dual_mlp",
         "proprioception": {
@@ -37,6 +39,7 @@ def _prepare_policy(actor, iteration, metadata):
     information = {
         **metadata, "format": "supermimic_proof_teacher_policy_v1",
         "model_id": module.model_id,
+        "inference_action": "deterministic_mean",
         "iteration": iteration,
         "input_names": ["obs_history", "heightmap", "exteroceptive_mask"],
         "output_name": "actions", "dtype": "float32",
@@ -50,7 +53,7 @@ def _prepare_policy(actor, iteration, metadata):
         "history_reset": "repeat_initial_frame",
         "normalization": {"statistics_in_graph": True, "proprioception": "empirical_population_std",
                           "formula": "(x-mean)/(sqrt(var)+1e-2)", "initial_count": 0,
-                          "statistics_update": "paired_original_and_reflected_history",
+                          "statistics_update": statistics_update,
                           "current_frame": "select_normalized_term_history", "heightmap": "none", "mask": "none"},
         "actor_symmetry": {
             "observation_permutation": module.observation_permutation.tolist(),
@@ -63,13 +66,19 @@ def _prepare_policy(actor, iteration, metadata):
         "equivariance": {
             "group": "left_right_reflection_C2",
             "action_projection": "0.5 * (actor(h, z, m) + mirror_action(actor(mirror_obs(h), mirror_height(z), m)))",
-            "velocity_projection": "0.5 * (velocity(h) + mirror_velocity(velocity(mirror_obs(h))))",
+            "velocity_projection": velocity_projection,
             "actor_latents": "each_branch_uses_unprojected_latent",
             "encode_latent": "replace_velocity_columns_only_keep_original_remaining_columns",
         },
         "action_semantics": "unscaled_joint_position_offsets", "action_transform": "identity",
         "actor_input_order": module.input_order,
         "actor_input_dim": module.actor_input_dim,
+        "velocity_estimation": {"dimension": module.velocity_dim, "latent_columns": list(range(module.velocity_dim)),
+                                "frame": "body", "time": "current", "units": "m/s",
+                                "components": ["vx", "vy", "vz"], "supervision": "same_time_projected_velocity_mse",
+                                "projection": velocity_projection},
+        "normalization_statistics": statistics_update,
+        "policy_projection": "left_right_group_average_of_two_unprojected_latent_branches",
         "encoder": encoder,
     }
     return module, information

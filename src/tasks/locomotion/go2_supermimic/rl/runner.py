@@ -13,7 +13,7 @@ from agents.supermimic.runner import SuperMimicRunner
 from src.config.go2.go2_reference_supermimic_config import Go2ReferenceCfg
 
 from ..config.loading import algorithm_config
-from .transition_adapter import make_go2_supermimic_env
+from .transition_adapter import Go2TransitionAdapter
 from .world_model import Go2WorldModel
 
 
@@ -22,7 +22,7 @@ class Go2SuperMimicRunner(SuperMimicRunner):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._fixed_collection_mask = self.deterministic_collection_mask.clone()
+        self._fixed_collection_mask = self.deterministic_collection_mask
 
     def _make_world_model(self):
         """Go2接触头使用固定logit尺度，其余世界模型计算沿用通用实现。"""
@@ -122,7 +122,7 @@ def make_go2_supermimic_runner(cfg=None, *, device="cpu", log_dir=None, executio
     if execution is None:
         execution = ExecutionConfig(**{field.name: getattr(cfg.runner, field.name) for field in fields(ExecutionConfig)})
     torch.manual_seed(cfg.env.seed)
-    env = make_go2_supermimic_env(cfg, device=device)
+    env = Go2TransitionAdapter(cfg, device=device)
     runner = Go2SuperMimicRunner(env, config, log_dir=log_dir,
                                  control_enabled=cfg.runner.enable_control_updates, execution=execution,
                                  collection_groups=env.terrain_curriculum.family_ids)

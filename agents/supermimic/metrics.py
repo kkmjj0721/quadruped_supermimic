@@ -90,7 +90,7 @@ def _metric_reduction(name):
         return "sum"
     if (name in {"iteration", "training_target_iteration", "real_steps", "control_enabled"}
             or name.endswith(("_total", "_learning_rate"))
-            or name.startswith(("replay/", "episode/", "control/", "guard/"))):
+            or name.startswith(("replay/", "episode/", "control/"))):
         return "last"
     if name == "real_reward" or name.startswith(("task/", "Reward_Rate/")):
         return "weighted"

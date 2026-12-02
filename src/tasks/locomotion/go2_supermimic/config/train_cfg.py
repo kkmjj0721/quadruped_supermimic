@@ -28,7 +28,7 @@ class SuperMimicTrainConfig:
     max_iterations: int | None = None
     """覆盖runner目标总轮数；未指定时沿用配置，续训仍解释为目标总轮数。"""
     save_interval: int | None = None
-    """覆盖runner保存间隔；最后一轮也保存，塌缩护栏预警不影响保存。"""
+    """覆盖runner保存间隔；最后一轮也保存。"""
     log_interval: int | None = None
     """覆盖终端分区日志间隔；仅在指标汇总完成的轮次打印。"""
     metric_interval: int | None = None
@@ -40,7 +40,7 @@ class SuperMimicTrainConfig:
     wm_compile: bool | None = None
     """覆盖完整世界模型监督及损失的编译开关；后端沿用algo.compile_backend。"""
     fused_adam: bool | None = None
-    """覆盖全部优化器及护栏重建的fused Adam开关；未指定时沿用runner配置。"""
+    """覆盖全部优化器的fused Adam开关；未指定时沿用runner配置。"""
     cuda_graph: bool | None = None
     """覆盖CUDA更新图开关；CUDA默认启用且需要fused Adam，CPU使用原执行方式。"""
     detailed_timing: bool | None = None

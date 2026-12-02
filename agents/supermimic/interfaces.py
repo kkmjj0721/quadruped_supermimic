@@ -12,6 +12,9 @@ import torch
 from torch import Tensor
 
 
+MODEL_ID = "supermimic_proof_teacher_v4"
+
+
 @dataclass(frozen=True)
 class ActorSymmetry:
     """由任务提供观测、高程、动作与线速度的左右反射表示。"""
@@ -39,7 +42,7 @@ class AlgorithmSpec:
     semantic_id: str
     heightmap_dim: int
     history_length: int = 10
-    model_id: str = "supermimic_proof_teacher_v4"
+    model_id: str = MODEL_ID
 
 
 @dataclass(init=False)

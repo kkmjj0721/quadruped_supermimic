@@ -6,11 +6,11 @@
 用法：
     python scripts/play.py Unitree-Go2-SuperMimic-Rough --checkpoint-file logs/supermimic/go2_supermimic/实验目录/model_100.pt
     python -m scripts.play Unitree-Go2-SuperMimic-Flat --agent zero --num-envs 1 --viewer viser
+    python -m scripts.play Unitree-Go2-SuperMimic-Flat --agent zero --num-envs 1 --viewer native
 """
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 import sys
@@ -19,10 +19,6 @@ from typing import Literal
 # 直接执行脚本时也从当前项目导入任务，不依赖外部 PYTHONPATH。
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from src.runtime import configure_dependency_warnings
-
-configure_dependency_warnings()
 
 import mjlab
 import torch
@@ -46,7 +42,7 @@ class PlayConfig:
     video_length: int = 200
     video_height: int | None = None
     video_width: int | None = None
-    viewer: Literal["auto", "native", "viser"] = "auto"
+    viewer: Literal["native", "viser"] = "viser"
     no_terminations: bool = False
     """关闭所有终止条件，便于持续观察。"""
 
@@ -63,11 +59,8 @@ def _print_help(stream) -> None:
 
 
 def run_viewer(env, policy, cfg: PlayConfig, device: str) -> None:
-    """按显示环境选择原生窗口或浏览器查看器，结束后由调用方关闭环境。"""
+    """默认使用浏览器查看器；原生窗口由参数显式选择，结束后由调用方关闭环境。"""
     viewer = cfg.viewer
-    if viewer == "auto":
-        has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-        viewer = "native" if has_display else "viser"
     print(f"[INFO] Playing with: device={device}, viewer={viewer}", flush=True)
     viewer_cls = {"native": NativeMujocoViewer, "viser": SuperMimicViserPlayViewer}[viewer]
     play_viewer = viewer_cls(env, policy)

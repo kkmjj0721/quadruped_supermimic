@@ -61,15 +61,9 @@ def apply_pose_delta(pose: Tensor, delta: Tensor) -> Tensor:
                         yaw + delta[..., 2]), -1)
 
 
-def normalized_gravity(physical: Tensor) -> Tensor:
-    """仅供姿态坐标计算；不投影或改写世界模型的直接状态预测。"""
-    gravity = physical[..., GRAVITY]
-    return gravity / gravity.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-
-
 def body_planar_velocity(physical: Tensor) -> Tensor:
     """由heading速度及单位重力恢复body-xy；保留机身倾斜引起的速度投影。"""
-    gravity = normalized_gravity(physical)
+    gravity = physical[..., GRAVITY]
     gx, gy, gz = gravity.unbind(-1)
     cosine_pitch = gravity[..., 1:].norm(dim=-1).clamp_min(1e-6)
     velocity = physical[..., VELOCITY_HEADING]
@@ -81,7 +75,7 @@ def body_planar_velocity(physical: Tensor) -> Tensor:
 
 def body_vertical_velocity(physical: Tensor) -> Tensor:
     """由heading速度与机身重力恢复body-z速度；倾斜时不能直接取world-z。"""
-    gravity = normalized_gravity(physical)
+    gravity = physical[..., GRAVITY]
     gx, gy, gz = gravity.unbind(-1)
     # heading以机身x轴的水平投影定向，norm(g_yz)对应非负cos(pitch)。
     cosine_pitch = gravity[..., 1:].norm(dim=-1).clamp_min(1e-6)

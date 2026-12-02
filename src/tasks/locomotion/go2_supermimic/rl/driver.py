@@ -17,17 +17,12 @@ _TERM_DIMS = (3, 3, 3, 12, 12, 12)
 _HISTORY_LENGTH = 5
 _PRETRAINED_ACTION_SCALE = 0.25
 # 预训练策略的默认关节角与其训练配置一致，与本项目 init_state 不同，必须分别保留。
-# 顺序必须与 _joint_order() 同为逐腿的髋、大腿、小腿。
+# 顺序与 JOINT_NAMES 同为逐腿的髋、大腿、小腿。
 _PRETRAINED_HIP = {"FL": 0.1, "FR": -0.1, "RL": 0.1, "RR": -0.1}
 _PRETRAINED_THIGH = {"FL": 0.8, "FR": 0.8, "RL": 1.0, "RR": 1.0}
 _PRETRAINED_CALF = -1.5
 _PRETRAINED_DEFAULT = tuple(value for leg in ("FL", "FR", "RL", "RR")
                             for value in (_PRETRAINED_HIP[leg], _PRETRAINED_THIGH[leg], _PRETRAINED_CALF))
-
-
-def _joint_order():
-    """预训练策略的关节顺序为四腿乘髋、大腿、小腿，与本项目一致。"""
-    return [f"{leg}_{joint}_joint" for leg in ("FL", "FR", "RL", "RR") for joint in ("hip", "thigh", "calf")]
 
 
 class MoeCtsDriver:
@@ -44,19 +39,14 @@ class MoeCtsDriver:
         width = sum(_TERM_DIMS)
         self.history = torch.zeros(num_envs, _HISTORY_LENGTH, width, device=device)
         # 预训练策略接受的是它自己的原始输出动作，不是本项目换算后的动作，必须单独保存。
-        self.last = torch.zeros(num_envs, len(_joint_order()), device=device)
-        order = _joint_order()
-        self.index = [JOINT_NAMES.index(name) for name in order]
+        self.last = torch.zeros(num_envs, len(JOINT_NAMES), device=device)
         self.pretrained_default = torch.tensor(_PRETRAINED_DEFAULT, device=device)
-        self.our_default = default_joint_pos.detach().reshape(-1)[self.index].clone()
+        self.our_default = default_joint_pos.detach().reshape(-1).clone()
         self.our_scale = torch.tensor([action_scales[name] for _ in range(4) for name in ("hip", "thigh", "calf")],
                                       device=device)
         self.command_scale = torch.tensor(_COMMAND_SCALE, device=device)
-        # 预训练导出的 normalizer 是恒等映射，但仍保留调用以避免假设未来导出不变。
+        # 历史与当前帧均使用预训练产物自身的归一化。
         self.normalizer = policy.normalizer
-
-    def _ordered(self, values):
-        return values.index_select(-1, torch.tensor(self.index, device=self.device))
 
     @torch.no_grad()
     def act(self, observation):
@@ -65,9 +55,9 @@ class MoeCtsDriver:
         joint_pos, joint_vel = observation[:, 9:21], observation[:, 21:33]
         command = observation[:, 6:9]
         # 本项目关节位置相对自身默认角；预训练策略期望相对它自己的默认角。
-        relative_joint_pos = self._ordered(joint_pos) + self.our_default - self.pretrained_default
+        relative_joint_pos = joint_pos + self.our_default - self.pretrained_default
         frame = torch.cat((angular * _ANGULAR_SCALE, gravity, command * self.command_scale, relative_joint_pos,
-                           self._ordered(joint_vel) * _JOINT_VELOCITY_SCALE, self.last), -1)
+                           joint_vel * _JOINT_VELOCITY_SCALE, self.last), -1)
         self.history = torch.cat((self.history[:, 1:], frame.unsqueeze(1)), dim=1)
         history = self.history.flatten(1)
         history, frame = self.normalizer(history), self.normalizer(frame)

@@ -9,7 +9,6 @@ from torch import nn
 from torch.nn import functional as F
 
 from .compilation import compile_kernel
-from .config import ExecutionConfig
 from .imagine import Imagination
 from .optim import MuonAdam
 
@@ -40,10 +39,10 @@ def clip_gradients(parameters, norm: float, element: float | None = None):
 class Learner:
     _counter_names = ("actor_updates", "model_updates", "critic_updates", "event_updates")
 
-    def __init__(self, task, actor, model, critic, event_head, config, execution=None):
+    def __init__(self, task, actor, model, critic, event_head, config, execution):
         self.task, self.actor, self.model, self.critic, self.config = task, actor, model, critic, config
         self.event_head = event_head
-        self.execution = execution if execution is not None else ExecutionConfig()
+        self.execution = execution
         self._device_counts = torch.zeros(4, dtype=torch.int64, device=next(model.parameters()).device)
         self.actor_optimizer = self._make_optimizer("actor")
         self.critic_optimizer = self._make_optimizer("critic")
@@ -145,10 +144,6 @@ class Learner:
 
     def _critic_loss(self, features, targets):
         return (self.critic(features) - targets).square().mean()
-
-    def timing_setup_pending(self, *, control_enabled=False, freeze_actor=False):
-        """普通执行没有独立的Graph预热／捕获阶段。"""
-        return False
 
     def _fit_critic(self, features, targets, *, timing=None):
         """以固定想象目标拟合价值网络，保留尾批与分批累积语义。"""

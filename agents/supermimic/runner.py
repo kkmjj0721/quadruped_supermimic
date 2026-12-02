@@ -14,7 +14,7 @@ from .compilation import compile_kernel
 from .interfaces import append_history
 from .logging import TrainingLogger
 from .buffer import Replay
-from .config import ExecutionConfig, SuperMimicConfig
+from .config import SuperMimicConfig
 from .exploration import stratified_collection_mask
 from .learner import Learner
 from .metrics import EpisodeWindow, MetricWindow, ModelMetrics, read_metrics
@@ -26,17 +26,15 @@ from .world_model import TerminalEventHead, WorldModel
 class SuperMimicRunner:
     """参考采集与优化循环；恢复区分重新计时的热启动与保留迭代号的继续训练。"""
 
-    def __init__(self, env, config: SuperMimicConfig, log_dir=None, control_enabled=True, execution=None,
-                 collection_groups=None):
+    def __init__(self, env, config: SuperMimicConfig, log_dir=None, control_enabled=True, *, execution,
+                 collection_groups):
         self.env, self.task, self.spec = env, env.task, env.task.spec
         self.device = torch.device(env.device)
         self.config = config
-        self.execution = execution if execution is not None else ExecutionConfig()
+        self.execution = execution
         self.timing = TrainingTiming(self.device, enabled=self.execution.detailed_timing,
                                      interval=self.execution.timing_interval)
         cfg = self.config
-        if collection_groups is None:
-            collection_groups = torch.zeros(env.num_envs, dtype=torch.long, device=self.device)
         self.deterministic_collection_mask = stratified_collection_mask(collection_groups, cfg.collect_det_frac)
         self.actor = make_actor(self.spec, cfg, self.task.observation_term_dims, self.task.actor_symmetry).to(self.device)
         self.policy = self.actor
@@ -87,16 +85,10 @@ class SuperMimicRunner:
         """采样与更新使用同一图，恢复时重建静态地址和捕获生命周期。"""
         self._model_training = None
         self._policy_training = {}
-        if self.replay.device_sampling != self.execution.cuda_graph:
-            self.replay = Replay(self.spec, self.env.num_envs, self.config.replay_capacity, self.device,
-                                 history_storage=self.execution.replay_history_storage,
-                                 device_sampling=self.execution.cuda_graph)
         if self.execution.cuda_graph:
             from .cuda_graph import CapturedUpdate
 
             self._model_training = CapturedUpdate(self._fit_models, self.device)
-            self._policy_graph_generation = self.learner.graph_generation
-            self._model_graph_generation = self.learner.model_graph_generation
         self._collection_heightmap = (compile_kernel(self.task.actor_heightmap, self.config.compile_backend)
                                       if self.execution.cuda_graph else self.task.actor_heightmap)
         self._collection_policy = (compile_kernel(self.actor, self.config.compile_backend)
@@ -116,9 +108,6 @@ class SuperMimicRunner:
     def fit_model_updates(self):
         with self.timing.section("wm_sampling_update"):
             if self.execution.cuda_graph:
-                if self._model_graph_generation != self.learner.model_graph_generation:
-                    self._model_training.invalidate()
-                    self._model_graph_generation = self.learner.model_graph_generation
                 metrics = self._model_training()
                 metrics = {**metrics, "cuda_graph/model_captured": float(self._model_training.graph is not None),
                            "cuda_graph/model_replays": self._model_training.replays}
@@ -129,10 +118,6 @@ class SuperMimicRunner:
         if self.execution.cuda_graph:
             from .cuda_graph import CapturedUpdate
 
-            if self._policy_graph_generation != self.learner.graph_generation:
-                for update in self._policy_training.values():
-                    update.invalidate()
-                self._policy_graph_generation = self.learner.graph_generation
             if freeze_actor not in self._policy_training:
                 self._policy_training[freeze_actor] = CapturedUpdate(
                     lambda: self.learner.improve(self._sample_seed_device(), freeze_actor=freeze_actor), self.device)
@@ -149,10 +134,8 @@ class SuperMimicRunner:
     def _training_setup_pending(self, control_requested, freeze_actor):
         if not self.execution.cuda_graph:
             return False
-        return (self._model_training.graph is None
-                or self._model_graph_generation != self.learner.model_graph_generation or control_requested and (
-            self._policy_graph_generation != self.learner.graph_generation
-            or freeze_actor not in self._policy_training or self._policy_training[freeze_actor].graph is None))
+        return (self._model_training.graph is None or control_requested and (
+            freeze_actor not in self._policy_training or self._policy_training[freeze_actor].graph is None))
 
     def configure_logging(self, *, target_iteration, log_interval=1):
         self.target_iteration = int(target_iteration)
@@ -440,8 +423,8 @@ class SuperMimicRunner:
         continue_run仅恢复累计日志计数；真实回放、随机数和采集相位重新开始。
         """
         data = torch.load(path, map_location=self.device, weights_only=False)
-        if data["format"] != self.spec.model_id or data["spec"]["model_id"] != self.spec.model_id:
-            raise ValueError("SuperMimic checkpoint format or task specification mismatch")
+        if data["format"] != self.spec.model_id:
+            raise ValueError("SuperMimic checkpoint format mismatch")
         self.actor.load_state_dict(data["actor"], strict=True)
         self.model.load_state_dict(data["world_model"], strict=True)
         self.event_head.load_state_dict(data["event_head"], strict=True)
