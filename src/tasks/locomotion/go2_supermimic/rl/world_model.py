@@ -1,12 +1,13 @@
 # Copyright (c) 2026-2027 zh
-"""内容：分离Go2残差输出与物理增量统计，保留通用自回归监督和接触概率语义。"""
+"""内容：实现Go2残差／增量统计及共享地面高度的自回归监督。"""
 
 import torch
 from torch.nn import functional as F
 
+from agents.supermimic.interfaces import TaskState
 from agents.supermimic.world_model import RunningNorm, WorldModel
 
-from ..mdp.reference_state import CONTACT_EVENTS, GENERALIZED_DELTA_DIM, MODEL_CONTACT, MODEL_EVENTS, MODEL_HISTORY_CONTACT
+from ..mdp.reference_state import CONTACT_EVENTS, GENERALIZED_DELTA_DIM, MODEL_CONTACT, MODEL_EVENTS, MODEL_HISTORY_CONTACT, POSE
 
 
 class Go2WorldModel(WorldModel):
@@ -47,3 +48,31 @@ class Go2WorldModel(WorldModel):
         events = F.binary_cross_entropy_with_logits(
             delta[:, MODEL_EVENTS], target.physical[:, CONTACT_EVENTS], reduction="none").mean(-1)
         return regression + events
+
+    def predict_step(self, current, action, ground_z):
+        """监督只预测广义状态，不生成随后即被日志覆盖的命令与计时。"""
+        delta = self.predict_delta(self.task.model_input_from_ground(current, action, ground_z))
+        generalized = self.task.dynamics.integrate(
+            self.task.generalized_state_from_ground(current, ground_z), delta[:, :GENERALIZED_DELTA_DIM])
+        auxiliary = self.task.model_auxiliary(delta)
+        return generalized, auxiliary, delta
+
+    def _loss(self, window):
+        current = window.initial
+        ground_z = self.task.surface_height(current.physical[:, POSE][:, :2])
+        scale = self.loss_scale()
+        total = current.physical.new_zeros(())
+        for step in range(window.actions.shape[1]):
+            target = window.targets.index((slice(None), step))
+            generalized, auxiliary, delta = self.predict_step(current, window.actions[:, step], ground_z)
+            error = torch.cat((self.task.dynamics.error(generalized, self.task.generalized_state(target)),
+                               auxiliary - self.task.independent_auxiliary(target)), -1)[:, :MODEL_EVENTS.start]
+            regression = (error / scale[:MODEL_EVENTS.start]).square().mean(-1)
+            events = F.binary_cross_entropy_with_logits(
+                delta[:, MODEL_EVENTS], target.physical[:, CONTACT_EVENTS], reduction="none").mean(-1)
+            total = total + ((regression + events) * window.valid[:, step]).sum()
+            if step + 1 < window.actions.shape[1]:
+                ground_z = self.task.surface_height(generalized[0][:, :2])
+                physical = self.task.physical_state_from_ground(generalized, auxiliary, ground_z)
+                current = TaskState(physical, target.memory, target.command, target.context)
+        return total / window.valid.sum().clamp_min(1)

@@ -9,7 +9,7 @@ from torch import Tensor
 from agents.supermimic.compilation import compile_kernel
 from agents.supermimic.interfaces import AlgorithmSpec, TaskState
 
-from .reference_rewards import reference_reward_terms
+from .reference_rewards import reference_reward_terms, reference_reward_terms_from_kinematics
 from .parkour import EDGE_FAMILIES, PARKOUR_FAMILIES, SPECIAL_FAMILIES
 from .commands import advance_commands, heading_command, sample_commands
 from .reference_kinematics import Go2Kinematics
@@ -214,7 +214,13 @@ class Go2ReferenceTaskModel:
     # ---------- 高程与教师观测 ----------
 
     def actor_heightmap(self, state: TaskState) -> Tensor:
-        position, yaw = self.world_position(state), self.yaw(state)
+        return self.actor_heightmap_from_ground(state, self.surface_height(state.physical[:, POSE][:, :2]))
+
+    def actor_heightmap_from_ground(self, state: TaskState, ground_z: Tensor) -> Tensor:
+        """计算链复用已查询的根部地面高度。"""
+        xy = state.physical[:, POSE][:, :2]
+        position = torch.cat((xy, state.physical[:, HEIGHT] + ground_z[:, None]), -1)
+        yaw = self.yaw(state)
         x, y = self.scan_points.unbind(-1)
         points = torch.stack((yaw.cos()[:, None] * x - yaw.sin()[:, None] * y,
                               yaw.sin()[:, None] * x + yaw.cos()[:, None] * y), -1) + position[:, None, :2]
@@ -238,14 +244,25 @@ class Go2ReferenceTaskModel:
 
     def model_input_from_heightmap(self, state: TaskState, action: Tensor, heightmap: Tensor) -> Tensor:
         """复用当前预测位姿的高程，末尾追加FL/FR/RL/RR四足净空。"""
+        return self.model_input_from_features(state, action, heightmap, self.feet_height(state.physical))
+
+    def model_input_from_ground(self, state: TaskState, action: Tensor, ground_z: Tensor) -> Tensor:
+        """监督高程与足高共享根部地面，保留各自扫描射线。"""
+        return self.model_input_from_features(state, action, self.actor_heightmap_from_ground(state, ground_z),
+                                              self.feet_height_from_ground(state.physical, ground_z))
+
+    def model_input_from_features(self, state: TaskState, action: Tensor, heightmap: Tensor, feet_height: Tensor) -> Tensor:
         return torch.cat((self.physical_features(state), action, state.memory[:, PREVIOUS_ACTION],
-                          self.simulation_context(state), heightmap, self.feet_height(state.physical)), -1)
+                          self.simulation_context(state), heightmap, feet_height), -1)
 
     def privileged(self, state: TaskState) -> Tensor:
         return self.privileged_from_heightmap(state, self.actor_heightmap(state))
 
     def privileged_from_heightmap(self, state: TaskState, heightmap: Tensor) -> Tensor:
         """复用高程数值，价值支路仍只保留机身高度导数。"""
+        return self.privileged_from_features(state, heightmap, self.feet_height(state.physical))
+
+    def privileged_from_features(self, state: TaskState, heightmap: Tensor, feet_height: Tensor) -> Tensor:
         physical = state.physical
         memory = state.memory
         flags = (physical[:, FOOT_CONTACT_FORCE].reshape(-1, 4, 3) > 1.).any(-1).float() - .5
@@ -254,7 +271,7 @@ class Go2ReferenceTaskModel:
                               physical[:, JOINT_OFFSET].clamp(-100., 100.), physical[:, JOINT_VELOCITY].clamp(-100., 100.),
                               physical[:, JOINT_TORQUE].clamp(-100., 100.), physical[:, JOINT_ACCELERATION].clamp(-100., 100.),
                               state.memory[:, PREVIOUS_ACTION].clamp(-10., 10.), flags,
-                              self.feet_height(physical).clamp(-10., 10.)), -1)
+                              feet_height.clamp(-10., 10.)), -1)
         # 沿用SuperMimic的末端价值地形梯度：保留高度导数，截断地图起伏导数。
         scan = physical[:, HEIGHT] + (heightmap - physical[:, HEIGHT]).detach()
         heading_error = memory[:, HEADING_TARGET] - self.yaw(state)
@@ -290,19 +307,27 @@ class Go2ReferenceTaskModel:
 
     def feet_height(self, physical: Tensor) -> Tensor:
         """按官方每足0.03米网格的四条射线平均地面，足端沿用本项目site。"""
+        return self.feet_height_from_ground(physical, self.surface_height(physical[:, POSE][:, :2]))
+
+    def feet_height_from_ground(self, physical: Tensor, ground_z: Tensor) -> Tensor:
+        """使用当前步已有根部地面高度装配足端射线。"""
+        rotation = quat_to_mat(physical[:, self.root_quat])
+        foot_yaw = self.kinematics.foot_yaw(rotation, physical[:, JOINT_OFFSET] + self.default_joint_pos)
+        return self.feet_height_from_kinematics(physical, ground_z, foot_yaw)
+
+    def feet_height_from_kinematics(self, physical: Tensor, ground_z: Tensor, foot_yaw: Tensor) -> Tensor:
         feet = physical[:, FEET].reshape(-1, 4, 3)
         pose = physical[:, POSE]
         yaw = pose[:, 2, None]
         centers = torch.stack((yaw.cos() * feet[..., 0] - yaw.sin() * feet[..., 1],
                                yaw.sin() * feet[..., 0] + yaw.cos() * feet[..., 1]), -1) + pose[:, None, :2]
-        rotation = quat_to_mat(physical[:, self.root_quat])
-        foot_yaw = self.kinematics.foot_yaw(rotation, physical[:, JOINT_OFFSET] + self.default_joint_pos)[:, :, None]
+        foot_yaw = foot_yaw[:, :, None]
         x, y = self.foot_scan_points.unbind(-1)
         offsets = torch.stack((foot_yaw.cos() * x - foot_yaw.sin() * y,
                                foot_yaw.sin() * x + foot_yaw.cos() * y), -1)
         xy = centers[:, :, None] + offsets
         ground = self.surface_height(xy).mean(-1)
-        base_z = physical[:, HEIGHT] + self.surface_height(pose[:, :2])[:, None]
+        base_z = physical[:, HEIGHT] + ground_z[:, None]
         return base_z + feet[..., 2] - ground
 
     def advance(self, state: TaskState, action: Tensor, next_physical: Tensor, *, contact_times=None) -> TaskState:
@@ -334,19 +359,29 @@ class Go2ReferenceTaskModel:
 
     def generalized_state(self, state: TaskState):
         """完整姿态来自四元数；局部速度在边界转换为参考实现的世界速度。"""
-        physical = state.physical
+        return self.generalized_state_from_ground(state, self.surface_height(state.physical[:, POSE][:, :2]))
+
+    def generalized_state_from_ground(self, state: TaskState, ground_z: Tensor):
+        return self.generalized_physical_from_ground(state.physical, ground_z)
+
+    def generalized_physical_from_ground(self, physical: Tensor, ground_z: Tensor):
+        """物理视图按原顺序解码，供想象奖励复用相同世界状态。"""
         rotation = quat_to_mat(physical[:, self.root_quat])
-        velocity = yaw_rotate_inverse(physical[:, VELOCITY_HEADING], -self.yaw(state))
-        return (self.world_position(state), rotation, velocity, mv3(rotation, physical[:, ANGULAR_BODY]),
+        velocity = yaw_rotate_inverse(physical[:, VELOCITY_HEADING], -physical[:, POSE][:, 2])
+        position = torch.cat((physical[:, POSE][:, :2], physical[:, HEIGHT] + ground_z[:, None]), -1)
+        return (position, rotation, velocity, mv3(rotation, physical[:, ANGULAR_BODY]),
                 physical[:, JOINT_OFFSET] + self.default_joint_pos, physical[:, JOINT_VELOCITY])
 
     def physical_state(self, generalized, auxiliary: Tensor) -> Tensor:
         """从单一广义状态生成任务视图；auxiliary为不含足速的独立瞬时量。"""
+        return self.physical_state_from_ground(generalized, auxiliary, self.surface_height(generalized[0][:, :2]))
+
+    def physical_state_from_ground(self, generalized, auxiliary: Tensor, ground_z: Tensor) -> Tensor:
         position, rotation, velocity, angular, joints, joint_velocity = generalized
         quaternion = mat_to_quat(rotation)
         rotation = quat_to_mat(quaternion)
         yaw = torch.atan2(rotation[:, 1, 0], rotation[:, 0, 0])
-        height = position[:, 2:3] - self.surface_height(position[:, :2]).unsqueeze(-1)
+        height = position[:, 2:3] - ground_z.unsqueeze(-1)
         # 以根部为原点做同一棵FK，避免绝对位置较大时相减损失相对足端精度。
         limbs, feet_velocity = self.kinematics.forward(
             torch.zeros_like(position), rotation, velocity, angular, joints, joint_velocity)
@@ -355,6 +390,55 @@ class Go2ReferenceTaskModel:
                           mv3(rotation.transpose(-1, -2), angular), joints - self.default_joint_pos, joint_velocity,
                           relative, position[:, :2], yaw[:, None], auxiliary[:, :12],
                           feet_velocity[:, :, :2].flatten(1), auxiliary[:, 12:], quaternion), -1)
+
+    def prepare_imagination(self, state: TaskState):
+        """首步查询一次根部地面与足朝向，随后由积分链透传。"""
+        ground_z = self.surface_height(state.physical[:, POSE][:, :2])
+        rotation = quat_to_mat(state.physical[:, self.root_quat])
+        foot_yaw = self.kinematics.foot_yaw(rotation, state.physical[:, JOINT_OFFSET] + self.default_joint_pos)
+        return ground_z, foot_yaw
+
+    def integrate_imagination(self, state: TaskState, delta: Tensor, ground_z: Tensor):
+        generalized = self.dynamics.integrate(
+            self.generalized_state_from_ground(state, ground_z), delta[:, :GENERALIZED_DELTA_DIM])
+        position, rotation, velocity, angular, joints, joint_velocity = generalized
+        quaternion = mat_to_quat(rotation)
+        rotation = quat_to_mat(quaternion)
+        yaw = torch.atan2(rotation[:, 1, 0], rotation[:, 0, 0])
+        next_ground_z = self.surface_height(position[:, :2])
+        calf = self.kinematics._calf_state(torch.zeros_like(position), rotation, velocity, angular, joints, joint_velocity)
+        limbs, feet_velocity = self.kinematics.forward_from_calf(calf)
+        foot_yaw = torch.atan2(calf[2][..., 1, 0], calf[2][..., 0, 0])
+        auxiliary = self.model_auxiliary(delta)
+        physical = torch.cat((position[:, 2:3] - next_ground_z[:, None], -rotation[:, 2, :],
+                              yaw_rotate_inverse(velocity, yaw), mv3(rotation.transpose(-1, -2), angular),
+                              joints - self.default_joint_pos, joint_velocity,
+                              yaw_rotate_inverse(limbs, yaw[:, None]).flatten(1), position[:, :2], yaw[:, None],
+                              auxiliary[:, :12], feet_velocity[:, :, :2].flatten(1), auxiliary[:, 12:], quaternion), -1)
+        if self.parkour:
+            root, rotation, world_velocity, world_angular, _, _ = self.generalized_physical_from_ground(physical, next_ground_z)
+            points, velocities = self.kinematics.world_volume_from_calf(
+                calf, root, world_velocity, world_angular, self.volume_offsets)
+            kinematics = (rotation, points, velocities)
+        else:
+            kinematics = ()
+        return physical, next_ground_z, foot_yaw, kinematics
+
+    def reward_from_kinematics(self, state, action, next_state, failure, kinematics):
+        terms = reference_reward_terms_from_kinematics(self, state, action, next_state, failure, kinematics)
+        return self.dt * sum(self.reward_scales[name] * value for name, value in terms.items())
+
+    def imagined_failure_from_ground(self, predicted, event_probability, ground_z):
+        tilt = torch.acos((-predicted.physical[:, 3]).clamp(-1 + 1e-4, 1 - 1e-4))
+        orientation = torch.sigmoid((tilt - self.cfg.reward.fall_angle) / math.radians(self.cfg.reward.fall_softness_deg))
+        failure = 1 - (1 - orientation) * (1 - event_probability)
+        if self.parkour:
+            pit = self.pit_family[predicted.context[:, CONTEXT_TERRAIN_FAMILY].long()]
+            margin = (predicted.physical[:, 0] + ground_z - predicted.context[:, CONTEXT_ORIGIN][:, 2]
+                      + self.cfg.reward.gap_pit_depth_m)
+            pit_probability = torch.where(pit, torch.sigmoid(-margin / self.cfg.reward.gap_pit_softness_m), 0.)
+            failure = torch.where(pit, 1 - (1 - failure) * (1 - pit_probability), failure)
+        return failure
 
     def independent_auxiliary(self, state: TaskState) -> Tensor:
         """瞬时加速度、接触与力等保留原标签；足速由速度运动学生成。"""
@@ -374,10 +458,14 @@ class Go2ReferenceTaskModel:
     def integrate(self, state: TaskState, action: Tensor, delta: Tensor) -> Tensor:
         del action
         generalized = self.dynamics.integrate(self.generalized_state(state), delta[:, :GENERALIZED_DELTA_DIM])
-        auxiliary = torch.cat((delta[:, GENERALIZED_DELTA_DIM:MODEL_CONTACT.start],
+        return self.physical_state(generalized, self.model_auxiliary(delta))
+
+    @staticmethod
+    def model_auxiliary(delta: Tensor) -> Tensor:
+        """接触概率链接仅做一次，各预测路径读取相同辅助量。"""
+        return torch.cat((delta[:, GENERALIZED_DELTA_DIM:MODEL_CONTACT.start],
                                delta[:, MODEL_CONTACT].sigmoid(), delta[:, MODEL_CONTACT.stop:MODEL_HISTORY_CONTACT.start],
                                delta[:, MODEL_HISTORY_CONTACT].sigmoid(), delta[:, MODEL_EVENTS].sigmoid()), -1)
-        return self.physical_state(generalized, auxiliary)
 
     def model_error(self, current: TaskState, predicted: TaskState, target: TaskState) -> Tensor:
         """按目标状态坐标监督广义物理误差；接触使用预测概率残差。"""
@@ -413,12 +501,7 @@ class Go2ReferenceTaskModel:
         return pit, margin
 
     def imagined_failure(self, predicted: TaskState, event_probability: Tensor) -> Tensor:
-        """倾角与独立接触头概率并集；沟壑和梅花桩另并入掉坑失败。"""
-        tilt = torch.acos((-predicted.physical[:, 3]).clamp(-1 + 1e-4, 1 - 1e-4))
-        orientation = torch.sigmoid((tilt - self.cfg.reward.fall_angle) / math.radians(self.cfg.reward.fall_softness_deg))
-        failure = 1 - (1 - orientation) * (1 - event_probability)
-        if self.parkour:
-            pit, margin = self._pit_status(predicted)
-            pit_probability = torch.where(pit, torch.sigmoid(-margin / self.cfg.reward.gap_pit_softness_m), 0.)
-            failure = torch.where(pit, 1 - (1 - failure) * (1 - pit_probability), failure)
-        return failure
+        """完整状态入口；想象热路径直接传入已有根部地面。"""
+        ground_z = (self.surface_height(predicted.physical[:, POSE][:, :2]) if self.parkour
+                    else torch.zeros_like(predicted.physical[:, 0]))
+        return self.imagined_failure_from_ground(predicted, event_probability, ground_z)

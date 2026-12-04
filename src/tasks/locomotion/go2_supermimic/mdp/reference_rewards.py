@@ -16,6 +16,17 @@ from .state_spec import (
 
 def reference_reward_terms(task, state, action, next_state, failure):
     """以当前决策命令评价步进后的状态；真实采集与想象沿用同一评分。"""
+    if task.parkour:
+        generalized = task.generalized_state(next_state)
+        points, velocities = task.kinematics.foot_volume_points(*generalized, task.volume_offsets)
+        kinematics = (generalized[1], points, velocities)
+    else:
+        kinematics = ()
+    return reference_reward_terms_from_kinematics(task, state, action, next_state, failure, kinematics)
+
+
+def reference_reward_terms_from_kinematics(task, state, action, next_state, failure, kinematics):
+    """奖励公式共用；想象传入同一步已算好的足体积与速度。"""
     cfg = task.cfg.reward
     physical = next_state.physical
     body_velocity = task.body_linear_velocity(next_state)
@@ -99,10 +110,8 @@ def reference_reward_terms(task, state, action, next_state, failure):
             del terms[name]
         terms["feet_air_time_variance"] = torch.where(special, 0., terms["feet_air_time_variance"])
         terms["stuck"] = ((state.command[:, :2].norm(dim=-1) > .1) & (body_velocity[:, :2].norm(dim=-1) < .1)).float()
-        generalized = task.generalized_state(next_state)
-        rotation = generalized[1]
+        rotation, points, velocities = kinematics
         terms["cheat"] = ((rotation[:, 1, 0].abs() > rotation[:, 0, 0] * math.tan(.8)) & special).float()
-        points, velocities = task.kinematics.foot_volume_points(*generalized, task.volume_offsets)
         penetration = (task.surface.edge_depth(points) * (velocities.norm(dim=-1) + 1e-6)).sum(-1)
         terms["volume_points_penetration"] = penetration * task.edge_family[family_ids]
     return terms

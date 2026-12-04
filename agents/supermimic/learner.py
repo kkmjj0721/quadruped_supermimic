@@ -190,7 +190,7 @@ class Learner:
                     data = self.imagination.rollout(part)
                     targets = self.imagination.lambda_returns(data)
                     control_loss = -data.objective.mean()
-                    _, velocity = self.actor.encode(part.history)
+                    velocity = data.initial_velocity if self.execution.actor_bf16 else self.actor.encode(part.history)[1]
                     target_velocity = self.task.body_linear_velocity(part.state).detach()
                     velocity_error = (velocity - target_velocity).square()
                     velocity_loss = velocity_error.mean()

@@ -77,22 +77,28 @@ class Go2Kinematics(nn.Module):
         rates = qd.reshape(qd.shape[:-1] + (4, 3))
         position, rotation = p.unsqueeze(-2), R.unsqueeze(-3)
         velocity, angular = v.unsqueeze(-2), w.unsqueeze(-2)
-        limbs = []
+        limbs, segments = [], []
         for level in range(3):
             displacement = mv3(rotation, offsets[:, level])
             position = position + displacement
             rotation_offset = mm3(rotation, rotations[:, level])
             rotation = mm3(rotation_offset, axis_angle_to_mat(axes[:, level], angles[..., level]))
-            omega = angular + mv3(rotation_offset, axes[:, level]) * rates[..., level, None]
+            spin = mv3(rotation_offset, axes[:, level]) * rates[..., level, None]
+            omega = angular + spin
+            segments.append((displacement, spin))
             velocity = velocity + torch.cross(angular, displacement, dim=-1)
             angular = omega
             if level > 0:
                 limbs.append(position)
-        return limbs, position, rotation, velocity, angular
+        return limbs, position, rotation, velocity, angular, segments
 
     def forward(self, p, R, v, w, q, qd):
         """四腿并行恢复髋、膝、足位置与足速。"""
-        limbs, position, rotation, velocity, angular = self._calf_state(p, R, v, w, q, qd)
+        return self.forward_from_calf(self._calf_state(p, R, v, w, q, qd))
+
+    def forward_from_calf(self, calf):
+        """共享四腿链结果，产出髋、膝、足和足速。"""
+        limbs, position, rotation, velocity, angular, _ = calf
         displacement = mv3(rotation, self.site_offsets)
         feet = position + displacement
         foot_velocities = velocity + torch.cross(angular, displacement, dim=-1)
@@ -100,7 +106,24 @@ class Go2Kinematics(nn.Module):
 
     def foot_volume_points(self, p, R, v, w, q, qd, volume_offsets):
         """每足四点在 calf 系相对 site 偏移，刚体运输得到世界位置与速度。"""
-        _, position, rotation, velocity, angular = self._calf_state(p, R, v, w, q, qd)
+        return self.volume_from_calf(self._calf_state(p, R, v, w, q, qd), volume_offsets)
+
+    def volume_from_calf(self, calf, volume_offsets):
+        """复用同一calf状态生成每足四个体积点。"""
+        _, position, rotation, velocity, angular, _ = calf
+        displacement = mv3(rotation.unsqueeze(-3), self.site_offsets[:, None] + volume_offsets)
+        points = position.unsqueeze(-2) + displacement
+        velocities = velocity.unsqueeze(-2) + torch.cross(angular.unsqueeze(-2), displacement, dim=-1)
+        return points.flatten(-3, -2), velocities.flatten(-3, -2)
+
+    def world_volume_from_calf(self, calf, p, v, w, volume_offsets):
+        """复用关节旋转，按原世界FK逐段相加，保留远场坐标的浮点顺序。"""
+        _, _, rotation, _, _, segments = calf
+        position, velocity, angular = p.unsqueeze(-2), v.unsqueeze(-2), w.unsqueeze(-2)
+        for displacement, spin in segments:
+            position = position + displacement
+            velocity = velocity + torch.cross(angular, displacement, dim=-1)
+            angular = angular + spin
         displacement = mv3(rotation.unsqueeze(-3), self.site_offsets[:, None] + volume_offsets)
         points = position.unsqueeze(-2) + displacement
         velocities = velocity.unsqueeze(-2) + torch.cross(angular.unsqueeze(-2), displacement, dim=-1)

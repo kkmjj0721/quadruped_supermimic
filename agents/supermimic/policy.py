@@ -131,6 +131,10 @@ class ProofTeacherActor(nn.Module):
 
     def forward(self, history: Tensor, heightmap: Tensor, mask: Tensor) -> Tensor:
         """两支各自解码原latent，动作经群投影；不投影其它潜变量。"""
+        return self.action_and_velocity(history, heightmap, mask)[0]
+
+    def action_and_velocity(self, history: Tensor, heightmap: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
+        """共享成对本体编码，输出群投影动作和速度监督。"""
         framed = history.reshape(-1, self.history_length, self.observation_dim)
         paired = torch.cat((framed, self.mirror_observation(framed)), dim=0)
         normalized = self.normalizer(self.flatten_history(paired))
@@ -140,7 +144,10 @@ class ProofTeacherActor(nn.Module):
         height = self.height_encoder(paired_heightmap).tanh() * torch.cat((mask, mask), dim=0)
         actions = self.actor(torch.cat((latent, current, height), -1))
         original, mirrored = actions.chunk(2, dim=0)
-        return .5 * (original + self.mirror_action(mirrored))
+        prop_original, prop_mirrored = latent.chunk(2, dim=0)
+        velocity = .5 * (prop_original[:, :self.velocity_dim]
+                         + prop_mirrored[:, :self.velocity_dim] * self.velocity_signs)
+        return .5 * (original + self.mirror_action(mirrored)), velocity
 
 
 # ---------- 装配与价值网络 ----------

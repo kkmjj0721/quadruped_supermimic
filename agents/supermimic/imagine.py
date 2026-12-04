@@ -22,6 +22,7 @@ class ImaginedData:
     discounted_reward: Tensor
     bootstrap: Tensor
     survivals: Tensor
+    initial_velocity: Tensor
 
 
 class RelativeActionGradClip(torch.autograd.Function):
@@ -46,45 +47,59 @@ class Imagination:
         self.event_head = event_head
         self.step = (compile_kernel(self._step, config.compile_backend, fallback_random=False, emulate_precision_casts=False)
                      if config.compile_imagination else self._step)
+        self.endpoint = (compile_kernel(self._endpoint, config.compile_backend, fallback_random=False, emulate_precision_casts=False)
+                         if config.compile_imagination else self._endpoint)
         self._return_kernel = (compile_kernel(self._lambda_returns, config.compile_backend)
                                if config.compile_imagination else self._lambda_returns)
 
-    def _step(self, state: TaskState, history: Tensor):
-        heightmap = self.task.actor_heightmap(state)
-        action = self.actor(history, heightmap, self.task.actor_mask(state))
+    def _step(self, state: TaskState, history: Tensor, ground_z: Tensor, foot_yaw: Tensor):
+        heightmap = self.task.actor_heightmap_from_ground(state, ground_z)
+        feet_height = self.task.feet_height_from_kinematics(state.physical, ground_z, foot_yaw)
+        action, velocity = self.actor.action_and_velocity(history, heightmap, self.task.actor_mask(state))
         action = RelativeActionGradClip.apply(action, self.config.action_grad_clip_multiplier,
                                              1e-4 * (2048. / self.config.imag_batch))
         with torch.no_grad():
-            features = self.task.privileged_from_heightmap(state, heightmap)
-        inputs = self.task.model_input_from_heightmap(state, action, heightmap)
-        predicted = self.model.predict_from_input(state, action, inputs)[0]
+            features = self.task.privileged_from_features(state, heightmap, feet_height.detach())
+        inputs = self.task.model_input_from_features(state, action, heightmap, feet_height)
+        delta = self.model.predict_delta(inputs)
+        physical, next_ground_z, next_foot_yaw, kinematics = self.task.integrate_imagination(state, delta, ground_z)
+        predicted = self.task.advance(state, action, physical)
         event_probability = self.event_head(self.model.input_norm(inputs)).sigmoid()
-        failure = self.task.imagined_failure(predicted, event_probability)
-        reward = self.task.reward(state, action, predicted, failure)
+        failure = self.task.imagined_failure_from_ground(predicted, event_probability, next_ground_z)
+        reward = self.task.reward_from_kinematics(state, action, predicted, failure, kinematics)
         frame = self.task.observe(predicted, noisy=True)
-        return predicted, append_history(history, frame), reward, failure, features
+        return predicted, append_history(history, frame), reward, failure, features, next_ground_z, next_foot_yaw, velocity
+
+    def _endpoint(self, state, ground_z, foot_yaw):
+        heightmap = self.task.actor_heightmap_from_ground(state, ground_z)
+        feet_height = self.task.feet_height_from_kinematics(state.physical, ground_z, foot_yaw)
+        endpoint = self.task.privileged_from_features(state, heightmap, feet_height)
+        return endpoint, self.critic(endpoint)
 
     def rollout(self, seed) -> ImaginedData:
         cfg = self.config
         state, history = seed.state, seed.history
+        ground_z, foot_yaw = self.task.prepare_imagination(state)
         survival = torch.ones(history.shape[0], device=history.device)
         discounted = torch.zeros_like(survival)
         rewards, failures, features, survivals = [], [], [], []
         for step in range(cfg.horizon):
             survivals.append(survival)
-            state, history, reward, failure, feature = self.step(state, history)
+            state, history, reward, failure, feature, ground_z, foot_yaw, velocity = self.step(state, history, ground_z, foot_yaw)
+            if step == 0:
+                initial_velocity = velocity
             discounted = discounted + cfg.gamma ** step * survival * reward
             survival = survival * (1 - failure)
             rewards.append(reward.detach())
             failures.append(failure.detach())
             features.append(feature.detach())
-        endpoint = self.task.privileged(state)
-        bootstrap = cfg.gamma ** cfg.horizon * survival * self.critic(endpoint)
+        endpoint, value = self.endpoint(state, ground_z, foot_yaw)
+        bootstrap = cfg.gamma ** cfg.horizon * survival * value
         features.append(endpoint.detach())
         survivals.append(survival)
         return ImaginedData(discounted + bootstrap, torch.stack(rewards, dim=1), torch.stack(failures, dim=1),
                             torch.stack(features, dim=1), survival, discounted, bootstrap,
-                            torch.stack(survivals, dim=1).detach())
+                            torch.stack(survivals, dim=1).detach(), initial_velocity)
 
     @torch.no_grad()
     def lambda_returns(self, data: ImaginedData) -> Tensor:

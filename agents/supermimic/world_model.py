@@ -87,18 +87,20 @@ class WorldModel(nn.Module):
 
     def predict_from_input(self, state: TaskState, action: Tensor, inputs: Tensor) -> tuple[TaskState, Tensor]:
         """消费已装配的输入，供同一状态的高程查询显式复用。"""
+        delta = self.predict_delta(inputs)
+        physical = self.task.integrate(state, action, delta)
+        return self.task.advance(state, action, physical), delta
+
+    def predict_delta(self, inputs: Tensor) -> Tensor:
+        """网络残差与任务推进分开，监督可直接消费广义状态。"""
         normalized = self.input_norm(inputs)
         if self.use_bf16:
-            # 仅网络参与混合精度；反归一化及任务状态推进保持 FP32。
             with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
                 network_delta = self.net(normalized)
             network_delta = network_delta.float()
         else:
             network_delta = self.net(normalized)
-        delta = self.output_norm.unnormalize(network_delta)
-        physical = self.task.integrate(state, action, delta)
-        # 监督推进仍消费命令采样随机数；完整损失编译不得删除这些副作用。
-        return self.task.advance(state, action, physical), delta
+        return self.output_norm.unnormalize(network_delta)
 
     def loss(self, window) -> Tensor:
         return self._loss(window) if self._compiled_supervised is None else self._compiled_supervised(window)
