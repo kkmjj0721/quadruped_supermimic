@@ -265,6 +265,8 @@ class Go2ReferenceCfg(BaseConfig):
         base_contact_threshold = 5.0
         command_threshold = 0.1
         stand_still_command_threshold = 0.1  # main：命令平移模长加偏航绝对值不超过阈值时启用。
+        stand_still_settled_speed = 0.25  # Parkour静止软门控的水平速度尺度，单位m/s。
+        stand_still_lin_vel_huber_delta = 0.01
         foot_slip_command_threshold = 0.1  # main：命令平移模长加偏航绝对值超过阈值时启用。
         contact_force_threshold = 1.0
         stumble_ratio = 4.0

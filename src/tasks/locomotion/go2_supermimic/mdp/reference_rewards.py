@@ -84,9 +84,18 @@ def reference_reward_terms(task, state, action, next_state, failure):
         "termination_penalty": failure,
     }
     if task.parkour:
-        terms["stand_still"] = joint_offset.norm(dim=-1) * ~moving
-        # 二阶段沿用上游23项并追加直行偏航项，普通地形的三个附加项仍按原配方维护。
-        for name in ("body_orientation_l2", "stand_still_joint_vel_l2", "foot_slip"):
+        v_xy_squared = body_velocity[:, :2].square().sum(-1)
+        settled = ~moving * torch.exp(-v_xy_squared / cfg.stand_still_settled_speed ** 2).detach()
+        # 姿态与动作惩罚随减速增强，门控不向速度反传；线速度项立即制动。
+        terms["stand_still"] = joint_offset.square().sum(-1) * settled
+        terms["stand_still_joint_vel_l2"] = physical[:, JOINT_VELOCITY].square().sum(-1) * settled
+        terms["stand_still_action_rate_l2"] = terms["action_rate_l2"] * settled
+        terms["stand_still_air_feet"] = (1. - physical[:, CONTACT_FOUND]).sum(-1) * settled
+        terms["stand_still_orientation_l2"] = terms["body_orientation_l2"] * settled
+        terms["stand_still_lin_vel_huber"] = (
+            torch.sqrt(v_xy_squared + cfg.stand_still_lin_vel_huber_delta ** 2)
+            - cfg.stand_still_lin_vel_huber_delta) * ~moving
+        for name in ("body_orientation_l2", "foot_slip"):
             del terms[name]
         terms["feet_air_time_variance"] = torch.where(special, 0., terms["feet_air_time_variance"])
         terms["stuck"] = ((state.command[:, :2].norm(dim=-1) > .1) & (body_velocity[:, :2].norm(dim=-1) < .1)).float()

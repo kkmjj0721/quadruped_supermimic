@@ -7,13 +7,18 @@ from .go2_reference_supermimic_config import Go2ReferenceCfg
 
 
 class ParkourRewardScales:
-    """保留参考二阶段二十三项权重，并追加路线A直行偏航项。"""
+    """保留二阶段移动奖励，追加零命令低速软门控静止项。"""
 
     track_lin_vel_xy_exp = 1.5
     track_ang_vel_z_exp = 1.0
     lin_vel_z_l2 = -1.0
     ang_vel_xy_l2 = -0.05
-    stand_still = -1.0
+    stand_still = -0.50
+    stand_still_joint_vel_l2 = -0.15
+    stand_still_action_rate_l2 = -0.10
+    stand_still_air_feet = -0.50
+    stand_still_lin_vel_huber = -1.50
+    stand_still_orientation_l2 = -2.00
     joint_hip_deviation_l2 = -0.2
     joint_deviation_l2 = -2.5e-3
     joint_acc_l2 = -2.5e-7
@@ -57,7 +62,7 @@ def parkour_config(source: Go2ReferenceCfg) -> Go2ReferenceCfg:
     cfg.commands.heading_command = True
     cfg.commands.heading_control_stiffness = 0.8
     cfg.commands.rel_heading_envs = 1.0
-    cfg.commands.rel_standing_envs = 0.0
+    cfg.commands.rel_standing_envs = 0.10
     cfg.commands.rel_forward_envs = 0.3
     cfg.commands.zero_probability_start = cfg.commands.zero_probability_end = 0.0
     cfg.commands.stages = []
