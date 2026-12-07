@@ -27,37 +27,50 @@ class ImaginedData:
 class Imagination:
     def __init__(self, task, actor, model, critic, config):
         self.task, self.actor, self.model, self.critic, self.config = task, actor, model, critic, config
-        self.step = (torch.compile(self._step, backend=config.compile_backend, dynamic=False)
+        self.step = (compile_kernel(self._step, config.compile_backend,
+                                    fallback_random=False, emulate_precision_casts=False)
                      if config.compile_imagination else self._step)
+        self.endpoint = (compile_kernel(self._endpoint, config.compile_backend,
+                                        fallback_random=False, emulate_precision_casts=False)
+                         if config.compile_imagination else self._endpoint)
         self._return_kernel = (compile_kernel(self._lambda_returns, config.compile_backend)
                                if config.compile_imagination else self._lambda_returns)
 
-    def _step(self, state: TaskState, history: Tensor):
+    def _step(self, state: TaskState, history: Tensor, ground_z: Tensor):
         action = self.actor(history)
+        scan = self.task.terrain_scan(state, ground_z)
         with torch.no_grad():
-            features = self.task.privileged(state)
-        predicted = self.model(state, action)
+            features = self.task.privileged_from_scan(state, scan)
+        delta = self.model.predict_delta(self.task.model_input_from_scan(state, action, scan))
+        physical, next_ground_z = self.task.integrate_imagination(state, action, delta, ground_z)
+        predicted = self.task.advance(state, action, physical)
         failure = self.task.soft_termination(predicted)
         reward = self.task.reward(state, action, predicted, failure)
         frame = self.task.observe(predicted, noisy=True)
-        return predicted, append_history(history, frame), reward, failure, features
+        return predicted, append_history(history, frame), reward, failure, features, next_ground_z
+
+    def _endpoint(self, state: TaskState, ground_z: Tensor):
+        """末端价值保留机身高度导数及地形 relief 的停止梯度。"""
+        features = self.task.privileged_from_scan(state, self.task.terrain_scan(state, ground_z))
+        return features, self.critic(features)
 
     def rollout(self, seed) -> ImaginedData:
         cfg = self.config
         state, history = seed.state, seed.history
+        ground_z = self.task.prepare_imagination(state)
         survival = torch.ones(history.shape[0], device=history.device)
         discounted = torch.zeros_like(survival)
         rewards, failures, features, survivals = [], [], [], []
         for step in range(cfg.horizon):
             survivals.append(survival)
-            state, history, reward, failure, feature = self.step(state, history)
+            state, history, reward, failure, feature, ground_z = self.step(state, history, ground_z)
             discounted = discounted + cfg.gamma ** step * survival * reward
             survival = survival * (1 - failure)
             rewards.append(reward.detach())
             failures.append(failure.detach())
             features.append(feature.detach())
-        endpoint = self.task.privileged(state)
-        bootstrap = cfg.gamma ** cfg.horizon * survival * self.critic(endpoint)
+        endpoint, endpoint_value = self.endpoint(state, ground_z)
+        bootstrap = cfg.gamma ** cfg.horizon * survival * endpoint_value
         features.append(endpoint.detach())
         survivals.append(survival)
         return ImaginedData(discounted + bootstrap, torch.stack(rewards, dim=1), torch.stack(failures, dim=1),

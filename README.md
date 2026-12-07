@@ -35,6 +35,14 @@ uv run --no-sync python scripts/train.py Unitree-Go2-SuperMimic-Flat \
 
 - **SuperMimic**：`logs/supermimic/go2_supermimic/<运行标识>/`
 
+训练只保存检查点；需要部署文件时，独立导出 TorchScript、ONNX 和元数据：
+
+```bash
+uv run --no-sync python scripts/export.py '<实验目录>/model_1000.pt' '<导出目录>'
+```
+
+导出时需保留检查点同目录的 `task_config.json`。
+
 ## 🎮 策略播放
 
 将检查点路径替换为实际文件，并选择与训练一致的任务：
@@ -56,7 +64,7 @@ src/tasks/   # 任务环境、奖励与课程
 src/config/  # 机器人与任务配置
 src/assets/  # 机器人模型与场景资源
 agents/      # SuperMimic 算法
-scripts/     # 训练与播放入口
+scripts/     # 训练、播放与导出入口
 tools/       # 训练环境安装与检查
 docs/        # 安装与任务用法
 ```

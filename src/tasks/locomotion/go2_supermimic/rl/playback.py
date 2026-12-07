@@ -157,8 +157,6 @@ class SuperMimicPlayEnv:
             self._history[:, -1] = self._observation
 
     def get_observations(self):
-        if self._history is None:
-            raise RuntimeError("Reset the SuperMimic playback environment before observing")
         self._update_commands()
         return {"observation": self._observation, "history": self._history}
 
@@ -185,15 +183,6 @@ def _restore_curriculum(adapter, checkpoint):
     saved = checkpoint["go2_task"]["curriculum"]
     terrain = saved["terrain"]
     families, levels = terrain["family_ids"], terrain["levels"]
-    if (not isinstance(families, torch.Tensor) or not isinstance(levels, torch.Tensor)
-            or families.ndim != 1 or families.numel() == 0 or levels.shape != families.shape
-            or families.dtype != torch.long or levels.dtype != torch.long):
-        raise ValueError("Invalid saved terrain curriculum tensors")
-    counts = torch.tensor(adapter.map.level_counts, dtype=torch.long, device=families.device)
-    if (families < 0).any() or (families >= counts.numel()).any():
-        raise ValueError("Invalid saved terrain family IDs")
-    if (levels < 0).any() or (levels >= counts[families]).any():
-        raise ValueError("Invalid saved terrain levels")
     rows = torch.arange(adapter.num_envs, device=families.device) % families.numel()
     adapter.terrain_curriculum.family_ids.copy_(families[rows].to(adapter.device))
     adapter.load_curriculum_state_dict({
@@ -205,11 +194,7 @@ def _restore_curriculum(adapter, checkpoint):
 def make_playback(task_id, *, checkpoint_file=None, agent="trained", num_envs=None, device="cpu",
                   render_mode=None, video_height=None, video_width=None, no_terminations=False):
     """返回已重置的播放环境与确定性盲策略策略，不创建训练组件。"""
-    if task_id not in TASK_MODES:
-        raise ValueError(f"Unknown Go2 SuperMimic task: {task_id}")
-    if agent not in ("trained", "zero", "random"):
-        raise ValueError(f"Unsupported agent mode: {agent}")
-    source = load_playback_source(task_id, checkpoint_file) if agent == "trained" else None
+    source = load_playback_source(checkpoint_file) if agent == "trained" else None
     cfg = deepcopy(source.cfg) if source is not None else Go2ReferenceCfg()
     cfg.terrain.mode = TASK_MODES[task_id]
     cfg.env.num_envs = num_envs if num_envs is not None else 1
