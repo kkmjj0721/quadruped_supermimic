@@ -1,0 +1,115 @@
+{
+  "format": "supermimic_timing_v1",
+  "device": "cuda:7",
+  "detailed_timing": false,
+  "timing_interval": 1,
+  "units": "seconds",
+  "session": {
+    "initialization": {
+      "calls": 1,
+      "total_seconds": 6.948528120003175,
+      "mean_seconds": 6.948528120003175,
+      "median_seconds": 6.948528120003175,
+      "p90_seconds": 6.948528120003175
+    },
+    "prefill": {
+      "calls": 1,
+      "total_seconds": 35.17952836200129,
+      "mean_seconds": 35.17952836200129,
+      "median_seconds": 35.17952836200129,
+      "p90_seconds": 35.17952836200129
+    },
+    "metrics_windows": {
+      "calls": 1001,
+      "total_seconds": 1510.1632592328824,
+      "mean_seconds": 1.508654604628254,
+      "median_seconds": 1.2319424549932592,
+      "p90_seconds": 1.2930199619731866
+    },
+    "metrics_logging": {
+      "calls": 1001,
+      "total_seconds": 9.038150688924361,
+      "mean_seconds": 0.009029121567357004,
+      "median_seconds": 0.008856281987391412,
+      "p90_seconds": 0.009681208000984043
+    },
+    "learn_blocks": {
+      "calls": 1,
+      "total_seconds": 1545.6637330839876,
+      "mean_seconds": 1545.6637330839876,
+      "median_seconds": 1545.6637330839876,
+      "p90_seconds": 1545.6637330839876
+    },
+    "checkpoint_prepare": {
+      "calls": 1,
+      "total_seconds": 0.04531089501688257,
+      "mean_seconds": 0.04531089501688257,
+      "median_seconds": 0.04531089501688257,
+      "p90_seconds": 0.04531089501688257
+    },
+    "save_total": {
+      "calls": 1,
+      "total_seconds": 0.04531829402549192,
+      "mean_seconds": 0.04531829402549192,
+      "median_seconds": 0.04531829402549192,
+      "p90_seconds": 0.04531829402549192
+    },
+    "logger_close": {
+      "calls": 1,
+      "total_seconds": 0.0002536920364946127,
+      "mean_seconds": 0.0002536920364946127,
+      "median_seconds": 0.0002536920364946127,
+      "p90_seconds": 0.0002536920364946127
+    },
+    "environment_close": {
+      "calls": 1,
+      "total_seconds": 7.370021194219589e-06,
+      "mean_seconds": 7.370021194219589e-06,
+      "median_seconds": 7.370021194219589e-06,
+      "p90_seconds": 7.370021194219589e-06
+    },
+    "entry_total": {
+      "calls": 1,
+      "total_seconds": 1552.6829168549739,
+      "mean_seconds": 1552.6829168549739,
+      "median_seconds": 1552.6829168549739,
+      "p90_seconds": 1552.6829168549739
+    }
+  },
+  "iterations": {
+    "completed": 0,
+    "sampled": 0,
+    "first": null,
+    "last": null,
+    "unfinished": null,
+    "groups": {}
+  },
+  "stages": {},
+  "scope": {
+    "host": "Host call intervals; CUDA work may still be queued",
+    "cuda": "Stream event intervals including possible host submission gaps; not kernel-only time",
+    "iteration_wall": "Host call wall; completion_boundary=false may leave device work pending; metrics_windows session wall includes boundary wait, guard and logging",
+    "sampling": "Stage statistics cover sampled calls only; no extrapolation to unsampled iterations",
+    "nesting": "Coarse model/control and save_total contain their respective detail/export children",
+    "entry_total": "launch_training entry through logger/environment close and final target-device synchronization; excludes this summary write",
+    "learn_blocks": "Inclusive host wall of runner.learn calls; includes prefill, setup and per-iteration logging, excludes outer checkpoint save",
+    "save_total": "Inclusive checkpoint save wall; checkpoint_prepare contains payload assembly and atomic file save; do not sum parent and child",
+    "process_wall": "Not measured here; the explicit training test launcher measures child-process wall externally",
+    "transitions": "New steps subtract restored counters; entry_real_transitions_per_second includes prefill, entry_training_transitions_per_second excludes it"
+  },
+  "run": {
+    "task_id": "Unitree-Go2-SuperMimic-Rough",
+    "seed": 0,
+    "num_envs": 4096,
+    "success": true,
+    "start_iteration": 0,
+    "target_iteration": 10000,
+    "final_iteration": 10000,
+    "new_real_steps_including_prefill": 102440960,
+    "new_prefill_real_steps": 40960,
+    "new_training_real_steps": 102400000,
+    "entry_real_transitions_per_second": 65976.74186272273,
+    "entry_training_transitions_per_second": 65950.36171803552,
+    "runner_internal_seconds": 1545.3427875948837
+  }
+}
