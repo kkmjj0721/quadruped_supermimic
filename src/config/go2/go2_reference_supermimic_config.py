@@ -52,8 +52,8 @@ class Go2ReferenceCfg(BaseConfig):
         warmup_iterations: int = 0
         wm_rewarmup_iterations: int = 1500
         critic_warmup_iterations: int = 500
-        actor_ramp_iterations: int = 1000
-        lr_decay_iterations: int = 30000
+        actor_ramp_iterations: int = 500
+        lr_decay_iterations: int = 10000
         lr_final_frac: float = 0.03
         critic_epochs: int = 5
         critic_minibatches: int = 4
@@ -137,7 +137,7 @@ class Go2ReferenceCfg(BaseConfig):
     class runner:
         """本机器人的训练目标、保存节奏与执行预算；命令行可显式覆盖。"""
 
-        max_iterations = 20000
+        max_iterations = 10000
         save_interval = 10000
         log_interval = 1
         metric_interval = 10  # 设备端汇总展示指标，每10轮回读并写TensorBoard。
