@@ -6,7 +6,7 @@ import torch
 from agents.supermimic.world_model import RunningNorm, WorldModel
 from agents.supermimic.interfaces import TaskState
 
-from ..mdp.reference_state import GENERALIZED_DELTA_DIM, MODEL_CONTACT
+from ..mdp.reference_state import GENERALIZED_DELTA_DIM, HEIGHT, MODEL_CONTACT
 
 
 class Go2WorldModel(WorldModel):
@@ -46,26 +46,35 @@ class Go2WorldModel(WorldModel):
     def _loss(self, window):
         """只回喂预测物理量，跳过会被记录值覆盖的命令推进及末步 FK。"""
         task = self.task
-        current = recorded = window.initial
+        current = window.initial
         ground_z = task.prepare_imagination(current)
         scale = self.loss_scale()
         total = current.physical.new_zeros(())
         steps = window.actions.shape[1]
+        batch = current.data.shape[0]
+        # 地形记录与目标状态不依赖模型预测；仍在每个记录处保留half→float边界。
+        recorded = TaskState.from_flat(
+            torch.cat((current.data[:, None], window.targets.data[:, :-1]), 1).flatten(0, 1), current.widths)
+        recorded_relief = (task.terrain_scan(recorded) - recorded.physical[:, HEIGHT]).half().float().reshape(batch, steps, -1)
+        targets = window.targets.map(lambda value: value.flatten(0, 1))
+        target_generalized = tuple(value.reshape((batch, steps) + value.shape[1:])
+                                   for value in task.generalized_state(targets))
+        target_auxiliary = task.independent_auxiliary(targets).reshape(batch, steps, -1)
         for step in range(steps):
             target = window.targets.index((slice(None), step))
             action = window.actions[:, step]
-            delta = self.predict_delta(task.supervised_model_input(current, action, recorded))
+            delta = self.predict_delta(task.supervised_model_input_from_relief(current, action, recorded_relief[:, step]))
             generalized = task.dynamics.integrate(task.generalized_state(current, ground_z),
                                                    delta[:, :GENERALIZED_DELTA_DIM])
             next_ground_z = task.surface_height(generalized[0][:, :2])
             auxiliary = task.predicted_auxiliary(delta)
-            predicted = task.canonical_generalized(generalized, next_ground_z)
-            error = torch.cat((task.dynamics.error(predicted, task.generalized_state(target)),
-                               auxiliary - task.independent_auxiliary(target)), -1) / scale
+            projection = task._project_rotation(generalized[1])
+            predicted = task._canonical_generalized_from_projection(generalized, next_ground_z, projection)
+            error = torch.cat((task.dynamics.error(predicted, tuple(value[:, step] for value in target_generalized)),
+                               auxiliary - target_auxiliary[:, step]), -1) / scale
             total = total + (error.square().mean(-1) * window.valid[:, step]).sum()
             if step + 1 < steps:
-                physical = task.physical_state(generalized, auxiliary, next_ground_z)
+                physical = task._physical_state_from_projection(generalized, auxiliary, next_ground_z, projection)
                 current = TaskState(physical, target.memory, target.command, target.context)
-                recorded = target
                 ground_z = next_ground_z
         return total / window.valid.sum().clamp_min(1)

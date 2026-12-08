@@ -71,10 +71,13 @@ class MuonAdam:
     def step(self, ok: torch.Tensor | None = None):
         """不接受的更新同时跳过参数、Muon 动量、Adam 动量和计数。"""
         if ok is not None:
-            for group in self.param_groups:
-                for parameter in group["params"]:
-                    if parameter.grad is not None:
-                        parameter.grad.copy_(torch.where(ok, parameter.grad, 0.0))
+            gradients = [parameter.grad for group in self.param_groups for parameter in group["params"]
+                         if parameter.grad is not None]
+            if gradients:
+                # 一次门控扁平梯度，foreach写回，避免逐参数发射where。
+                flat = torch.cat([gradient.reshape(-1) for gradient in gradients])
+                masked = torch.where(ok, flat, 0.0).split([gradient.numel() for gradient in gradients])
+                torch._foreach_copy_(gradients, [value.view_as(gradient) for value, gradient in zip(masked, gradients, strict=True)])
             if not self.capturable and (self.device.type == "cpu" or not self.adam.defaults["fused"]):
                 if bool(ok):
                     self.muon.step()

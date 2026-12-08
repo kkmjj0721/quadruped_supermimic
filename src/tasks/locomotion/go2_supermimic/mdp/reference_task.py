@@ -172,6 +172,10 @@ class Go2ReferenceTaskModel:
     def supervised_model_input(self, state: TaskState, action: Tensor, recorded: TaskState) -> Tensor:
         """参考监督使用记录pose处的地形relief，加上自回归预测的机身高度。"""
         recorded_relief = (self.terrain_scan(recorded) - recorded.physical[:, HEIGHT]).half().float()
+        return self.supervised_model_input_from_relief(state, action, recorded_relief)
+
+    def supervised_model_input_from_relief(self, state: TaskState, action: Tensor, recorded_relief: Tensor) -> Tensor:
+        """复用已按原边界量化的记录地形，只更新自回归高度。"""
         scan = recorded_relief + state.physical[:, HEIGHT]
         return torch.cat((self.physical_features(state), action, state.memory[:, PREVIOUS_ACTION],
                           self.simulation_context(state), scan), -1)
@@ -266,11 +270,21 @@ class Go2ReferenceTaskModel:
 
     def physical_state(self, generalized, auxiliary: Tensor, ground_z=None) -> Tensor:
         """从单一广义状态生成任务视图；auxiliary为不含足速的独立瞬时量。"""
-        position, rotation, velocity, angular, joints, joint_velocity = generalized
+        ground = self.surface_height(generalized[0][:, :2]) if ground_z is None else ground_z
+        return self._physical_state_from_projection(generalized, auxiliary, ground, self._project_rotation(generalized[1]))
+
+    @staticmethod
+    def _project_rotation(rotation):
+        """保留原四元数往返，只供同一步的两种状态视图共同使用。"""
         quaternion = mat_to_quat(rotation)
         rotation = quat_to_mat(quaternion)
         yaw = torch.atan2(rotation[:, 1, 0], rotation[:, 0, 0])
-        ground = self.surface_height(position[:, :2]) if ground_z is None else ground_z
+        return quaternion, rotation, yaw
+
+    def _physical_state_from_projection(self, generalized, auxiliary, ground, projection):
+        """使用同一旋转投影生成物理视图，避免重复四元数往返。"""
+        position, rotation, velocity, angular, joints, joint_velocity = generalized
+        quaternion, rotation, yaw = projection
         height = position[:, 2:3] - ground.unsqueeze(-1)
         # 以根部为原点做同一棵FK，避免绝对位置较大时相减损失相对足端精度。
         limbs, feet_velocity = self.kinematics.forward(
@@ -304,9 +318,12 @@ class Go2ReferenceTaskModel:
 
     def canonical_generalized(self, generalized, ground_z):
         """重放物理视图的数值边界，监督误差无需重建FK与足速。"""
+        return self._canonical_generalized_from_projection(generalized, ground_z, self._project_rotation(generalized[1]))
+
+    def _canonical_generalized_from_projection(self, generalized, ground_z, projection):
+        """共享姿态投影，保留位置、角速度和关节位置的原数值往返。"""
         position, rotation, velocity, angular, joints, joint_velocity = generalized
-        rotation = quat_to_mat(mat_to_quat(rotation))
-        yaw = torch.atan2(rotation[:, 1, 0], rotation[:, 0, 0])
+        _, rotation, yaw = projection
         height = position[:, 2] - ground_z
         position = torch.cat((position[:, :2], (height + ground_z)[:, None]), -1)
         velocity = yaw_rotate_inverse(yaw_rotate_inverse(velocity, yaw), -yaw)

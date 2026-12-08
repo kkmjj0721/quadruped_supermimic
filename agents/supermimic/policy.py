@@ -55,9 +55,12 @@ class Experts(nn.Module):
                                  kernel_size=1, groups=expert_num)
 
     def forward(self, values: Tensor) -> Tensor:
-        shared = self.backbone(values).unsqueeze(-1)
-        outputs = self.experts(shared).squeeze(-1)
-        return outputs.reshape(-1, self.expert_num, self.output_dim)
+        shared = self.backbone(values).reshape(-1, self.expert_num, self.experts.weight.shape[1])
+        # Conv1d仅作为原参数容器，保留检查点键名、形状及优化器分组。
+        weights = self.experts.weight.reshape(self.expert_num, self.output_dim, -1).transpose(1, 2)
+        outputs = torch.bmm(shared.transpose(0, 1), weights).transpose(0, 1)
+        bias = torch.jit._unwrap_optional(self.experts.bias)
+        return outputs + bias.reshape(1, self.expert_num, self.output_dim)
 
 
 class MoE(nn.Module):

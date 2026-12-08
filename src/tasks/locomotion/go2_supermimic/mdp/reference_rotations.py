@@ -12,13 +12,13 @@ import torch.nn.functional as F
 
 
 def mm3(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:
-    """批量 3×3 矩阵乘法，沿用参考实现默认的 matmul 路径。"""
-    return A @ B
+    """逐元素乘加的批量3×3乘法，允许编译器与相邻运算融合。"""
+    return (A.unsqueeze(-1) * B.unsqueeze(-3)).sum(-2)
 
 
 def mv3(A: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     """批量矩阵乘列向量，支持前置维度广播。"""
-    return (A @ v.unsqueeze(-1)).squeeze(-1)
+    return (A * v.unsqueeze(-2)).sum(-1)
 
 
 def quat_to_mat(q: torch.Tensor) -> torch.Tensor:

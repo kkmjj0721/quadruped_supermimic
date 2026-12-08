@@ -31,9 +31,10 @@ def clip_gradients(parameters, norm: float, element: float | None = None):
     parameters = list(parameters)
     value = nn.utils.clip_grad_norm_(parameters, norm)
     if element is not None:
-        for parameter in parameters:
-            if parameter.grad is not None:
-                parameter.grad.clamp_(-element, element)
+        gradients = [parameter.grad for parameter in parameters if parameter.grad is not None]
+        if gradients:
+            torch._foreach_clamp_min_(gradients, -element)
+            torch._foreach_clamp_max_(gradients, element)
     return value
 
 
@@ -63,6 +64,8 @@ class Learner:
         self.imagination = Imagination(task, actor, model, critic, config)
         self.critic_loss_kernel = (compile_kernel(self._critic_loss, config.compile_backend)
                                    if config.compile_imagination else self._critic_loss)
+        self.critic_features_kernel = (compile_kernel(self._critic_features, config.compile_backend)
+                                       if config.compile_imagination else self._critic_features)
         self.actor_updates = 0
         self.model_updates = 0
         self.critic_updates = 0
@@ -151,8 +154,13 @@ class Learner:
         return {"wm_loss": loss.detach(), "wm_grad_norm": gradient.detach(),
                 "wm_valid_steps": window.valid.sum(), "wm_skipped": (~finite).float()}
 
-    def _critic_loss(self, features, targets):
-        return (self.critic(features) - targets).square().mean()
+    def _critic_loss(self, normalized_features, targets):
+        return (self.critic.net(normalized_features).squeeze(-1) - targets).square().mean()
+
+    def _critic_features(self, features):
+        # 与原损失内归一化使用相同编译舍入边界，避免eager除法改变BF16截断结果。
+        normalized = self.critic.normalizer(features)
+        return normalized.bfloat16() if self.critic.net.use_bf16 else normalized
 
     def timing_setup_pending(self, *, control_enabled=False, freeze_actor=False):
         """普通执行没有独立的Graph预热／捕获阶段。"""
@@ -171,6 +179,8 @@ class Learner:
                     count=torch.where(statistics.finite, statistics.count, 0)))
             else:
                 critic.normalizer.update(features)
+            # 统计在本轮各epoch内冻结，归一化及首层输入舍入只计算一次。
+            normalized_features = self.critic_features_kernel(features)
             losses, flags = [], []
             minibatch = features.shape[0] // cfg.critic_minibatches
         with timing.section("critic_update") if timing is not None else nullcontext():
@@ -182,7 +192,7 @@ class Learner:
                     optimizer.zero_grad(set_to_none=True)
                     value_loss = features.new_zeros(())
                     for part in selected.split(self.execution.critic_microbatch):
-                        partial_loss = self.critic_loss_kernel(features[part], targets[part])
+                        partial_loss = self.critic_loss_kernel(normalized_features[part], targets[part])
                         weighted_loss = partial_loss * (part.numel() / selected.numel())
                         weighted_loss.backward()
                         value_loss += weighted_loss.detach()
