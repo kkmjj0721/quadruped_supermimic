@@ -23,7 +23,7 @@ from .reference_state import (
     ROBOT_STATE, VELOCITY_HEADING, body_planar_velocity, body_vertical_velocity, tracking_velocity, yaw_rotate_inverse,
 )
 from .state_spec import (
-    COMMAND_TIMER, CONTEXT_ENCODER_BIAS,
+    COMMAND_TIMER, CONTEXT_DIM, CONTEXT_DYNAMICS, CONTEXT_ENCODER_BIAS,
     FOOT_NAMES, PREVIOUS_ACTION, PREVIOUS_PREVIOUS_ACTION, ELAPSED_TIME, AIR_TIME, CONTACT, CONTACT_TIME, COMMAND_OVERRIDE,
     HEADING_TARGET, STANDING, FORWARD, MEMORY_DIM, JOINT_NAMES,
 )
@@ -32,7 +32,6 @@ from .state_spec import (
 class Go2ReferenceTaskModel:
     """独立实现参考Go2的状态、命令、观测、奖励与回放事件接口。"""
 
-    model_input_dim = 239
     observation_term_dims = (3, 3, 12, 12, 12, 3)
 
     def __init__(self, cfg, default_joint_pos: Tensor, joint_limits: Tensor, surface, device="cpu"):
@@ -47,7 +46,7 @@ class Go2ReferenceTaskModel:
         self.physical_dim = PHYSICAL_DIM
         self.auxiliary = slice(AUXILIARY.start, self.physical_dim)
         self.root_quat = slice(self.physical_dim, self.physical_dim + 4)
-        self.model_input_dim = self.physical_dim + 114
+        self.model_input_dim = self.physical_dim + 114 + CONTEXT_DYNAMICS.stop - CONTEXT_DYNAMICS.start
         self.dynamics = ResidualDynamics(self.dt, cfg.control.decimation)
         self.kinematics = Go2Kinematics(device=self.device)
         self.observation_term_dims = type(self).observation_term_dims + ((2,) if cfg.experiment.actor_phase else ())
@@ -66,8 +65,8 @@ class Go2ReferenceTaskModel:
             (noise.base_ang_vel,) * 3 + (noise.projected_gravity,) * 3 + (noise.joint_pos,) * 12
             + (noise.joint_vel,) * 12 + (0.,) * (17 if cfg.experiment.actor_phase else 15)) * cfg.noise.noise_level
         self.spec = AlgorithmSpec(self.physical_dim + 4, self.physical_dim - 45, 12, sum(self.observation_term_dims),
-                                  cfg.env.num_critic_obs, 26, MEMORY_DIM, 3,
-                                  "go2_reference_velocity_v7_residual_fk_v1",
+                                  cfg.env.num_critic_obs, CONTEXT_DIM, MEMORY_DIM, 3,
+                                  "go2_reference_velocity_v8_residual_fk_startup_dr_v1",
                                   history_length=cfg.env.num_obs_history,
                                   model_id="supermimic_moe_velocity_v1")
 
@@ -86,6 +85,40 @@ class Go2ReferenceTaskModel:
         self.hip_ids = torch.as_tensor(hip_ids, dtype=torch.long, device=self.device)
         self.knee_ids = torch.as_tensor(knee_ids, dtype=torch.long, device=self.device)
         self.foot_ids = torch.as_tensor(foot_ids, dtype=torch.long, device=self.device)
+        compiled = env.sim.mj_model
+        joint_ids = [compiled.joint("robot/" + name).id for name in JOINT_NAMES]
+        actuator_for_joint = {int(joint): index for index, joint in enumerate(compiled.actuator_trnid[:, 0])}
+        self.actuator_ids = torch.tensor([actuator_for_joint[joint] for joint in joint_ids],
+                                         dtype=torch.long, device=self.device)
+        self.dof_ids = torch.tensor(compiled.jnt_dofadr[joint_ids].copy(), dtype=torch.long, device=self.device)
+        self.limb_body_ids = torch.tensor(
+            [compiled.body("robot/" + name.removesuffix("_joint")).id for name in JOINT_NAMES],
+            dtype=torch.long, device=self.device)
+        self.base_body_id = compiled.body("robot/base").id
+        self.simulation_model = env.sim.model
+        ids = self.actuator_ids.cpu().numpy()
+        self.nominal_base_mass = torch.tensor(compiled.body_mass[self.base_body_id], dtype=torch.float32, device=self.device)
+        self.nominal_limb_mass = torch.tensor(compiled.body_mass[self.limb_body_ids.cpu().numpy()].copy(),
+                                              dtype=torch.float32, device=self.device)
+        self.nominal_kp = torch.tensor(compiled.actuator_gainprm[ids, 0].copy(), dtype=torch.float32, device=self.device)
+        self.nominal_kd = torch.tensor(-compiled.actuator_biasprm[ids, 2].copy(), dtype=torch.float32, device=self.device)
+        self.nominal_armature = torch.tensor(compiled.dof_armature[self.dof_ids.cpu().numpy()].copy(),
+                                             dtype=torch.float32, device=self.device)
+
+    def dynamics_context(self, ids):
+        """按真实模型参数生成固定动力学条件；名义值与归一化沿用指定heightmap实现。"""
+        mass = self.simulation_model.body_mass
+        base_mass = mass[ids, self.base_body_id, None] if mass.ndim == 2 else mass[self.base_body_id].expand(ids.numel(), 1)
+        limb_mass = mass[ids][:, self.limb_body_ids] if mass.ndim == 2 else mass[self.limb_body_ids].expand(ids.numel(), -1)
+        gain, bias = self.simulation_model.actuator_gainprm, self.simulation_model.actuator_biasprm
+        kp = gain[ids][:, self.actuator_ids, 0] if gain.ndim == 3 else gain[self.actuator_ids, 0].expand(ids.numel(), -1)
+        kd = -bias[ids][:, self.actuator_ids, 2] if bias.ndim == 3 else -bias[self.actuator_ids, 2].expand(ids.numel(), -1)
+        friction, armature = self.simulation_model.dof_frictionloss, self.simulation_model.dof_armature
+        friction = friction[ids][:, self.dof_ids] if friction.ndim == 2 else friction[self.dof_ids].expand(ids.numel(), -1)
+        armature = armature[ids][:, self.dof_ids] if armature.ndim == 2 else armature[self.dof_ids].expand(ids.numel(), -1)
+        return torch.cat(((base_mass - self.nominal_base_mass) / 1.5,
+                          limb_mass / self.nominal_limb_mass - 1., kp / self.nominal_kp - 1., kd / self.nominal_kd - 1.,
+                          friction / .2, (armature - self.nominal_armature) / .01), -1)
 
     def configure_collection_compile(self, *, enabled: bool, backend: str):
         """仅编译张量拼接，仿真实体属性读取留在编译边界外。"""
@@ -167,7 +200,7 @@ class Go2ReferenceTaskModel:
     def model_input_from_scan(self, state: TaskState, action: Tensor, scan: Tensor) -> Tensor:
         """复用同一状态的地形扫描，保持模型输入顺序与梯度。"""
         return torch.cat((self.physical_features(state), action, state.memory[:, PREVIOUS_ACTION],
-                          self.simulation_context(state), scan), -1)
+                          self.simulation_context(state), state.context[:, CONTEXT_DYNAMICS], scan), -1)
 
     def supervised_model_input(self, state: TaskState, action: Tensor, recorded: TaskState) -> Tensor:
         """参考监督使用记录pose处的地形relief，加上自回归预测的机身高度。"""
@@ -178,7 +211,7 @@ class Go2ReferenceTaskModel:
         """复用已按原边界量化的记录地形，只更新自回归高度。"""
         scan = recorded_relief + state.physical[:, HEIGHT]
         return torch.cat((self.physical_features(state), action, state.memory[:, PREVIOUS_ACTION],
-                          self.simulation_context(state), scan), -1)
+                          self.simulation_context(state), state.context[:, CONTEXT_DYNAMICS], scan), -1)
 
     def privileged(self, state: TaskState) -> Tensor:
         return self.privileged_from_scan(state, self.terrain_scan(state))

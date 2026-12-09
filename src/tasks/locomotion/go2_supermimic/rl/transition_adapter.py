@@ -21,7 +21,7 @@ from ..config.env_cfgs import (
 )
 from ..mdp.curriculums import CommandCurriculum, TerrainCurriculum
 from ..mdp.state_spec import (
-    ACTION_DIM, COMMAND_TIMER, CONTEXT_DIM, CONTEXT_ENCODER_BIAS, CONTEXT_FRICTION,
+    ACTION_DIM, COMMAND_TIMER, CONTEXT_DIM, CONTEXT_DYNAMICS, CONTEXT_ENCODER_BIAS, CONTEXT_FRICTION,
     CONTEXT_ORIGIN, CONTEXT_RANGES, CONTEXT_ZERO_PROBABILITY,
     COMMAND_OVERRIDE,
 )
@@ -68,7 +68,7 @@ class Go2TransitionAdapter:
                                   self.robot.data.soft_joint_pos_limits[0].clone(), self.surface, device=self.device)
             self.task.bind_env(self.raw_env)
             self.foot_geom_id = self.raw_env.sim.mj_model.geom("robot/FL_foot_collision").id
-            self.base_body_id = self.raw_env.sim.mj_model.body("robot/base").id
+            self.base_body_id = self.task.base_body_id
             self.nominal_body_ipos = torch.as_tensor(
                 self.raw_env.sim.mj_model.body_ipos[self.base_body_id].copy(), device=self.device)
             self.command_curriculum = CommandCurriculum(self.cfg.commands, self.map.family_names, self.device)
@@ -147,6 +147,7 @@ class Go2TransitionAdapter:
         bounds, probability = self.command_curriculum.parameters(self.terrain_curriculum.family_ids[ids])
         context[:, CONTEXT_RANGES] = bounds
         context[:, CONTEXT_ZERO_PROBABILITY] = probability.squeeze(-1)
+        context[:, CONTEXT_DYNAMICS] = self.task.dynamics_context(ids)
         return context
 
     def _reset_rows(self, ids):

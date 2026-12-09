@@ -586,7 +586,8 @@ class SuperMimicRunner:
             if continue_run and same[name]:
                 setattr(self.learner, name + "_updates", saved_learner[name + "_updates"])
         if not same["model"]:
-            self.learner.policy_start = max(self.learner.policy_start, self.config.wm_rewarmup_iterations)
+            self.learner.policy_start = max(self.learner.policy_start,
+                                            counters["iteration"] + self.config.wm_rewarmup_iterations)
             self.learner.actor_frozen_until = self.learner.policy_start + self.config.critic_warmup_iterations
             print(f"World model re-initialised (shape changed); policy updates from iteration "
                   f"{self.learner.policy_start}", flush=True)

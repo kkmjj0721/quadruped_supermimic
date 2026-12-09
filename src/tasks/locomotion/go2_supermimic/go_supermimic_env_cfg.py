@@ -5,6 +5,7 @@
 """
 
 from copy import deepcopy
+from math import log
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs import mdp as envs_mdp
@@ -104,6 +105,26 @@ def make_go2_supermimic_env_cfg(
             "base_com": EventTermCfg(func=envs_mdp.dr.body_com_offset, mode="startup", params={
                 "asset_cfg": SceneEntityCfg("robot", body_names=("base",)), "operation": "add",
                 "ranges": {axis: tuple(domain.com_range[name]) for axis, name in enumerate(("x", "y", "z"))},
+            }),
+            "base_mass": EventTermCfg(func=envs_mdp.dr.body_mass, mode="startup", params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=("base",)), "operation": "add",
+                "ranges": tuple(domain.base_mass_range),
+            }),
+            "limb_mass": EventTermCfg(func=envs_mdp.dr.pseudo_inertia, mode="startup", params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=(".*_hip", ".*_thigh", ".*_calf")),
+                "alpha_range": tuple(0.5 * log(value) for value in domain.limb_mass_scale_range),
+            }),
+            "pd_gains": EventTermCfg(func=envs_mdp.dr.pd_gains, mode="startup", params={
+                "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)), "operation": "scale",
+                "kp_range": tuple(domain.pd_gain_range), "kd_range": tuple(domain.pd_gain_range),
+            }),
+            "joint_friction": EventTermCfg(func=envs_mdp.dr.joint_friction, mode="startup", params={
+                "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)), "operation": "add",
+                "ranges": tuple(domain.joint_friction_range),
+            }),
+            "joint_armature": EventTermCfg(func=envs_mdp.dr.joint_armature, mode="startup", params={
+                "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)), "operation": "add",
+                "ranges": tuple(domain.joint_armature_range),
             }),
         })
 

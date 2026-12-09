@@ -9,7 +9,7 @@
       ],
       "actor_lr_scale": 4.0,
       "actor_optimizer": "muon_adam",
-      "actor_ramp_iterations": 1000,
+      "actor_ramp_iterations": 500,
       "archive_keep_prob": 0.02,
       "archive_size": 100000,
       "collapse_falls": 3.0,
@@ -39,7 +39,7 @@
       "imag_batch": 2048,
       "lam": 0.95,
       "learning_rate": 0.0004,
-      "lr_decay_iterations": 30000,
+      "lr_decay_iterations": 10000,
       "lr_final_frac": 0.03,
       "moe_expert_num": 8,
       "moe_hidden": [
@@ -149,6 +149,10 @@
       }
     },
     "domain_randomization": {
+      "base_mass_range": [
+        -1.5,
+        1.5
+      ],
       "com_range": {
         "x": [
           -0.025,
@@ -171,6 +175,22 @@
       "friction_range": [
         0.3,
         1.5
+      ],
+      "joint_armature_range": [
+        0.0,
+        0.01
+      ],
+      "joint_friction_range": [
+        0.0,
+        0.2
+      ],
+      "limb_mass_scale_range": [
+        0.8,
+        1.2
+      ],
+      "pd_gain_range": [
+        0.9,
+        1.1
       ],
       "roll_friction_range": [
         1e-05,

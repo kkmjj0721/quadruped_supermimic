@@ -36,8 +36,8 @@ config:
   actor_optimizer: muon_adam
   wm_optimizer: muon_adam
   muon_weight_decay: 0.1
-  actor_ramp_iterations: 1000
-  lr_decay_iterations: 30000
+  actor_ramp_iterations: 500
+  lr_decay_iterations: 10000
   lr_final_frac: 0.03
   critic_epochs: 5
   critic_minibatches: 4

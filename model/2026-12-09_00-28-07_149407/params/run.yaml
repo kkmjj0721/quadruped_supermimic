@@ -1,5 +1,5 @@
 task_id: Unitree-Go2-SuperMimic-Rough
-started_at: '2026-12-08T13:27:01.621526+08:00'
+started_at: '2026-12-09T00:28:14.040988+08:00'
 arguments:
   device: cuda:7
   num_envs: 4096
@@ -49,10 +49,11 @@ packages:
   warp-lang: 1.18.0
   tensorboard: 2.21.0
 workspace:
-  revision: 0b212c93a1630121fc05cb0e7452b97d7eed9999
-  status: "M agents/supermimic/learner.py\n M agents/supermimic/optim.py\n M agents/supermimic/policy.py\n\
-    \ M src/tasks/locomotion/go2_supermimic/mdp/reference_kinematics.py\n M src/tasks/locomotion/go2_supermimic/mdp/reference_rotations.py\n\
-    \ M src/tasks/locomotion/go2_supermimic/mdp/reference_task.py\n M src/tasks/locomotion/go2_supermimic/rl/world_model.py"
+  revision: 29fe66a5a68ec15bff26fb38030e261161720394
+  status: "M agents/supermimic/runner.py\n M src/config/go2/go2_reference_supermimic_config.py\n\
+    \ M src/tasks/locomotion/go2_supermimic/NOTICE.md\n M src/tasks/locomotion/go2_supermimic/go_supermimic_env_cfg.py\n\
+    \ M src/tasks/locomotion/go2_supermimic/mdp/reference_task.py\n M src/tasks/locomotion/go2_supermimic/mdp/state_spec.py\n\
+    \ M src/tasks/locomotion/go2_supermimic/rl/transition_adapter.py"
   diff_file: params/git.diff
 seed: 0
 num_envs: 4096

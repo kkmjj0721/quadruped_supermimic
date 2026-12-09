@@ -214,7 +214,7 @@ class Go2ReferenceCfg(BaseConfig):
         scan_resolution_m = 0.12
 
     class domain_randomization:
-        """按指定Go2参考的MjLab基类随机化，不加入外力push。"""
+        """创建环境时固定分配物理参数，沿用指定参考的动力学随机化范围。"""
 
         enabled = True
         friction_range = (0.3, 1.5)
@@ -222,6 +222,11 @@ class Go2ReferenceCfg(BaseConfig):
         roll_friction_range = (1e-5, 5e-3)
         encoder_bias_range = (-0.015, 0.015)
         com_range = {"x": (-0.025, 0.025), "y": (-0.025, 0.025), "z": (-0.03, 0.03)}
+        base_mass_range = (-1.5, 1.5)
+        limb_mass_scale_range = (0.8, 1.2)
+        pd_gain_range = (0.9, 1.1)
+        joint_friction_range = (0.0, 0.2)
+        joint_armature_range = (0.0, 0.01)
 
     class commands:
         """HIM采样及heading反馈；新奖励评价body平移与world yaw。"""
