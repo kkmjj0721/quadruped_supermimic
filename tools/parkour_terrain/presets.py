@@ -24,6 +24,7 @@ def parkour_terrain_cfg():
         slope_threshold=0.75,
         column_overrides={
             "gap": ({}, {"island_height_offset_range": (-0.15, 0.15)}),
+            "stepping_stones": ({}, {"staggered": True}),
         },
         sub_terrains={
             "stairs_30": SimpleNamespace(
@@ -188,6 +189,7 @@ def parkour_terrain_cfg():
             ),
             "stepping_stones": SimpleNamespace(
                 function=mesh_stepping_stones_terrain,
+                staggered=False,
                 proportion=0.10,
                 num_levels=10,
                 platform_width=2.0,

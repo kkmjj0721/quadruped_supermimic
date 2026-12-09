@@ -1,6 +1,6 @@
 # Copyright (c) 2026-2027 zh
 # Copyright (c) 2026 ETH Zurich
-"""内容：按 Go2 尺度生成与中央平台等宽、横向排数独立的深底直线方桩带。
+"""内容：按 Go2 尺度生成与中央平台等宽的深底直线或交错方桩带。
 
 来源：terrain-grounded-imagination@a64911f，env/terrains.py；MIT许可见LICENSE_TGI。
 """
@@ -38,11 +38,19 @@ def mesh_stepping_stones_terrain(difficulty, cfg):
             continue
         for j in range(across):
             x = (i + 0.5) * pitch_x + rng.uniform(-shift, shift)
+            if cfg.staggered:
+                x += (0.25 if j % 2 else -0.25) * pitch_x
             y = cy + (j - (across - 1) / 2) * pitch_y
             # 边排不作横移，使完整方桩外缘与出生平台严格等宽。
             if 0 < j < across - 1:
                 y += rng.uniform(-shift, shift)
             top = rng.uniform(-height, height)
+            # 交错改变候选桩的占地区域；仅生成地块内且不占用中央平台的完整方桩。
+            if cfg.staggered and not (
+                side / 2 <= x <= cfg.size[0] - side / 2
+                and (x + side / 2 <= cx - half_x or x - side / 2 >= cx + half_x)
+            ):
+                continue
             rectangles.append((x - side / 2, x + side / 2, y - side / 2, y + side / 2, floor, top))
     meshes = [trimesh.creation.box((x1 - x0, y1 - y0, z1 - z0),
                                    trimesh.transformations.translation_matrix(
