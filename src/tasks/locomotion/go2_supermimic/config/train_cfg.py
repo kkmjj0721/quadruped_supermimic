@@ -13,6 +13,8 @@ TASK_MODES = {
     "Unitree-Go2-SuperMimic-Rough": "rough",
     "Unitree-Go2-SuperMimic-Parkour": "parkour",
 }
+DISTILL_TASK_ID = "Unitree-Go2-Proof-Distill-Parkour"
+ALL_TASKS = (*TASK_MODES, DISTILL_TASK_ID)
 
 
 @dataclass(frozen=True)

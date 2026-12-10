@@ -11,13 +11,20 @@ import json
 from pathlib import Path
 
 
-def _merge_mapping(defaults: dict, values: dict) -> dict:
+def _merge_mapping(defaults: dict, values: dict, *, replace: bool = False) -> dict:
+    result = {} if replace else defaults
     for name, value in values.items():
         if name in defaults and isinstance(defaults[name], dict) and isinstance(value, dict):
-            _merge_mapping(defaults[name], value)
-        else:
-            defaults[name] = value
-    return defaults
+            value = _merge_mapping(defaults[name], value, replace=replace)
+        elif name in defaults and isinstance(defaults[name], tuple):
+            value = _tuple_tree(value)
+        result[name] = value
+    return result
+
+
+def _tuple_tree(values):
+    """恢复 JSON 数组对应的嵌套元组配置结构。"""
+    return tuple(_tuple_tree(value) if isinstance(value, list) else value for value in values)
 
 
 def apply_settings(target, values: dict, *, replace_mappings: bool = False) -> None:
@@ -28,17 +35,17 @@ def apply_settings(target, values: dict, *, replace_mappings: bool = False) -> N
             if not isinstance(current, dict):
                 apply_settings(current, value, replace_mappings=replace_mappings)
                 continue
-            value = value if replace_mappings else _merge_mapping(current, value)
-        elif isinstance(current, (tuple, list)):
-            value = type(current)(value)
+            value = _merge_mapping(current, value, replace=replace_mappings)
+        elif isinstance(current, tuple):
+            value = _tuple_tree(value)
         setattr(target, name, value)
 
 
-def load_task_config(path: Path):
+def load_task_config(path: Path, *, base_cfg=None):
     """读取一次外部JSON并应用配置，返回共享已读取数据的快照。"""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     settings = payload["config"] if "config" in payload else payload
-    cfg = configuration_for_settings(settings)
+    cfg = configuration_for_settings(settings) if base_cfg is None else base_cfg
     complete = "config" in payload or set(cfg.to_dict()).issubset(settings)
     apply_settings(cfg, settings, replace_mappings=complete)
     return cfg, payload
@@ -46,9 +53,12 @@ def load_task_config(path: Path):
 
 def configuration_for_settings(settings: dict):
     """先选择任务阶段的默认配方，再应用外部配置。"""
+    from src.config.go2.go2_distill_config import Go2ProofDistillCfg
     from src.config.go2.go2_reference_supermimic_config import Go2ReferenceCfg
     from src.config.go2.go2_parkour_config import parkour_config
 
+    if "algorithm" in settings and settings["algorithm"] == "proof_distill_rssm":
+        return Go2ProofDistillCfg()
     if "terrain" in settings and "mode" in settings["terrain"] and settings["terrain"]["mode"] == "parkour":
         return parkour_config(Go2ReferenceCfg())
     return Go2ReferenceCfg()

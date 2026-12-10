@@ -19,11 +19,11 @@ if __package__ in {None, ""}:
 
 def _print_help(stream) -> None:
     """显示项目当前支持的训练任务。"""
-    from src.tasks.locomotion.go2_supermimic.config.train_cfg import TASK_MODES
+    from src.tasks.locomotion.go2_supermimic.config.train_cfg import ALL_TASKS
 
     print(f"usage: {sys.argv[0]} <TASK> [OPTIONS]", file=stream)
     print(f"Run '{sys.argv[0]} <TASK> --help' for task-specific options.", file=stream)
-    print("Available tasks:\n  " + "\n  ".join(sorted(TASK_MODES)), file=stream)
+    print("Available tasks:\n  " + "\n  ".join(sorted(ALL_TASKS)), file=stream)
 
 
 def main() -> None:

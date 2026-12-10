@@ -56,9 +56,15 @@ def checkpoint_actor(checkpoint: dict):
 
 
 def export_checkpoint(checkpoint_path: str | Path, directory: str | Path, *, iteration: int | None = None):
-    """读取检查点与任务快照，离线导出PT/ONNX/JSON三件套。"""
+    """读取检查点与任务快照，按格式标识离线导出教师或 PROOF 深度学生部署产物。"""
+    from agents.proof_distill.config import STUDENT_MODEL_ID
+
     path = Path(checkpoint_path).expanduser().resolve()
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    if checkpoint["format"] == STUDENT_MODEL_ID:
+        from .distill_playback import export_student_checkpoint
+
+        return export_student_checkpoint(path, directory, iteration=iteration, checkpoint=checkpoint)
     actor, _ = checkpoint_actor(checkpoint)
     cfg, _ = load_task_config(path.parent / "task_config.json")
     iteration = checkpoint["iteration"] if iteration is None else iteration

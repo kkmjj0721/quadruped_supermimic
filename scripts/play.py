@@ -49,12 +49,12 @@ class PlayConfig:
 
 def _print_help(stream) -> None:
     """显示项目当前支持的播放任务。"""
-    from src.tasks.locomotion.go2_supermimic.config.train_cfg import TASK_MODES
+    from src.tasks.locomotion.go2_supermimic.config.train_cfg import ALL_TASKS
 
     print(f"usage: {sys.argv[0]} TASK [OPTIONS]", file=stream)
     print(f"Run '{sys.argv[0]} TASK --help' for playback options.", file=stream)
     print("Available tasks:", file=stream)
-    for task in sorted(TASK_MODES):
+    for task in sorted(ALL_TASKS):
         print(f"  {task}", file=stream)
 
 
@@ -85,13 +85,24 @@ def run_play(task_id: str, cfg: PlayConfig) -> None:
     configure_torch_backends()
     device = cfg.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
 
-    from src.tasks.locomotion.go2_supermimic.rl.playback import make_playback_env
+    from src.tasks.locomotion.go2_supermimic.config.train_cfg import DISTILL_TASK_ID
 
-    env, policy = make_playback_env(
-        task_id, checkpoint_file=checkpoint, agent=cfg.agent, num_envs=cfg.num_envs, device=device,
-        video=cfg.video, video_length=cfg.video_length, video_height=cfg.video_height,
-        video_width=cfg.video_width, no_terminations=cfg.no_terminations,
-    )
+    if task_id == DISTILL_TASK_ID:
+        from src.tasks.locomotion.go2_supermimic.rl.distill_playback import make_distill_playback_env
+
+        env, policy = make_distill_playback_env(
+            checkpoint_file=checkpoint, agent=cfg.agent, num_envs=cfg.num_envs, device=device,
+            video=cfg.video, video_length=cfg.video_length, video_height=cfg.video_height,
+            video_width=cfg.video_width, no_terminations=cfg.no_terminations,
+        )
+    else:
+        from src.tasks.locomotion.go2_supermimic.rl.playback import make_playback_env
+
+        env, policy = make_playback_env(
+            task_id, checkpoint_file=checkpoint, agent=cfg.agent, num_envs=cfg.num_envs, device=device,
+            video=cfg.video, video_length=cfg.video_length, video_height=cfg.video_height,
+            video_width=cfg.video_width, no_terminations=cfg.no_terminations,
+        )
     try:
         if cfg.no_terminations:
             print("[INFO] Terminations disabled.")

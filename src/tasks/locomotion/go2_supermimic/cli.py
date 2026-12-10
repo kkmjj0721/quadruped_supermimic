@@ -14,12 +14,17 @@ import sys
 import mjlab
 import tyro
 
-from .config.train_cfg import SuperMimicTrainConfig
+from .config.train_cfg import DISTILL_TASK_ID, SuperMimicTrainConfig
 from .rl import training
 
 
 def train_main(task_id: str, arguments: list[str]) -> None:
-    """按本任务的扁平参数解析并启动训练。"""
+    """按任务标识分发到 SuperMimic 教师训练或 PROOF 深度学生蒸馏。"""
+    if task_id == DISTILL_TASK_ID:
+        from .rl.distill_training import distill_train_main
+
+        distill_train_main(task_id, arguments)
+        return
     args = tyro.cli(
         SuperMimicTrainConfig, args=arguments, prog=f"{sys.argv[0]} {task_id}", config=mjlab.TYRO_FLAGS,
     )
