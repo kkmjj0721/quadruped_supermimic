@@ -231,7 +231,7 @@ class DepthRayCasterCamera:
         self.out_height = self.raw_height - top - bottom
         self.out_width = self.raw_width - left - right
 
-        # 20 Hz 历史缓冲（最旧在 0，最新在 history_length - 1）与延迟索引偏移。
+        # 20 Hz 环形历史缓冲，_head 指向最新帧。
         self._depth_history = torch.zeros((num_envs, self.history_length, self.out_height, self.out_width),
                                           dtype=torch.float32, device=device)
         self._valid_mask_history = torch.ones((num_envs, self.history_length, 1), dtype=torch.float32, device=device)
@@ -242,6 +242,7 @@ class DepthRayCasterCamera:
         self._all_ids = torch.arange(num_envs, device=device, dtype=torch.long)
         self._raw_buffer = torch.empty((num_envs, self.num_rays), dtype=torch.float32, device=device)
         self._timer = 0.0
+        self._head = 0
 
     def _raycast_subset(self, env_ids: Tensor, base_pos_w: Tensor, base_quat_w: Tensor) -> Tensor:
         """为 env_ids 渲染原始平面深度 [M, H_raw, W_raw]（米）。"""
@@ -268,12 +269,12 @@ class DepthRayCasterCamera:
         return out.view(count, self.raw_height, self.raw_width)
 
     @torch.no_grad()
-    def reset(self, env_ids: Tensor, base_pos_w: Tensor, base_quat_w: Tensor, enabled_env_mask: Tensor) -> None:
+    def reset(self, env_ids: Tensor, base_pos_w: Tensor, base_quat_w: Tensor) -> None:
         """重置指定环境的噪声突发、延迟帧数，并用首帧填满全部 4 帧历史缓冲。"""
-        self.noise_pipeline.set_enabled_env_mask(enabled_env_mask)
         self.noise_pipeline.reset(env_ids)
         if env_ids.shape[0] == self.num_envs:
             self._timer = 0.0
+            self._head = 0
         if self.play:
             self._delay_frames[env_ids] = 0
         else:
@@ -293,16 +294,15 @@ class DepthRayCasterCamera:
         self._timer -= self.update_period
         raw = self._raycast_subset(self._all_ids, base_pos_w, base_quat_w)
         frame, valid = self.noise_pipeline(raw, self._all_ids, apply_stochastic=True)
-        self._depth_history[:, :-1].copy_(self._depth_history[:, 1:].clone())
-        self._depth_history[:, -1].copy_(frame)
-        self._valid_mask_history[:, :-1].copy_(self._valid_mask_history[:, 1:].clone())
-        self._valid_mask_history[:, -1].copy_(valid)
+        self._head = (self._head + 1) % self.history_length
+        self._depth_history[:, self._head].copy_(frame)
+        self._valid_mask_history[:, self._head].copy_(valid)
         return True
 
     @torch.no_grad()
     def get_observation(self) -> tuple[Tensor, Tensor]:
         """返回两帧延迟深度 [N, 2, 23, 44]（旧帧在前）及与最新帧对齐的有效掩码 [N, 1]。"""
-        indices = self.history_length - self._frame_offsets.unsqueeze(0) - self._delay_frames.unsqueeze(1) - 1
+        indices = (self._head - self._frame_offsets.unsqueeze(0) - self._delay_frames.unsqueeze(1)) % self.history_length
         batch = self._all_ids.unsqueeze(1)
         depth_stack = self._depth_history[batch, indices]
         valid_mask = self._valid_mask_history[self._all_ids, indices[:, -1]]

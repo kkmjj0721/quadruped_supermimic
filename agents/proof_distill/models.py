@@ -257,6 +257,16 @@ class ProofEquivariantRssmStudent(nn.Module):
         if self._gate_open is not None:
             self._gate_open = self._gate_open.detach()
 
+    def compute_gate_from_features(
+        self, prop_latent: Tensor, log_var: Tensor, mu: Tensor, previous_open: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """无状态计算门控输出，迟滞状态由调用方显式传入。"""
+        gate_input = torch.cat((prop_latent.detach(), log_var.detach(), mu.detach()), dim=-1)
+        gate_logits = self.gate_head(gate_input).float()
+        raw_gate = torch.sigmoid(gate_logits)
+        gate_open = hysteresis_gate(raw_gate, previous_open, self.close_threshold, self.open_threshold)
+        return gate_logits, raw_gate, gate_open
+
     def _compute_gate(
         self, prop_latent: Tensor, log_var: Tensor, mu: Tensor, force_open: bool
     ) -> tuple[Tensor, Tensor, Tensor]:
@@ -264,13 +274,42 @@ class ProofEquivariantRssmStudent(nn.Module):
             ones = log_var.new_ones(log_var.shape[0], 1, dtype=torch.float32)
             self._gate_open = torch.ones_like(ones, dtype=torch.bool)
             return ones.new_full(ones.shape, 20.0), ones, ones
-        gate_input = torch.cat((prop_latent.detach(), log_var.detach(), mu.detach()), dim=-1)
-        gate_logits = self.gate_head(gate_input).float()
-        raw_gate = torch.sigmoid(gate_logits)
-        prev_open = self._gate_open if self._gate_open is not None else torch.zeros_like(raw_gate, dtype=torch.bool)
-        gate_open = hysteresis_gate(raw_gate, prev_open, self.close_threshold, self.open_threshold)
+        previous_open = (torch.zeros((log_var.shape[0], 1), dtype=torch.bool, device=log_var.device)
+                         if self._gate_open is None else self._gate_open)
+        gate_logits, raw_gate, gate_open = self.compute_gate_from_features(prop_latent, log_var, mu, previous_open)
         self._gate_open = gate_open.detach()
         return gate_logits, raw_gate, gate_open.to(dtype=raw_gate.dtype)
+
+    def encode_proprioception(self, obs_history: Tensor, *, use_bf16: bool = False) -> tuple[Tensor, Tensor]:
+        """编码成对本体观测，返回 FP32 潜变量与当前帧。"""
+        framed = obs_history.reshape(-1, self.history_length, self.observation_dim)
+        paired_obs = torch.cat((framed, self.mirror_observation(framed)), dim=0)
+        normalized = self.normalizer(self.flatten_history(paired_obs).float())
+        current = normalized.index_select(-1, self.current_frame_indices)
+        with torch.amp.autocast(device_type=obs_history.device.type, enabled=use_bf16, dtype=torch.bfloat16):
+            prop_latent = self.prop_encoder(normalized)
+        return prop_latent.float(), current
+
+    def forward_from_features(
+        self,
+        prop_latent: Tensor,
+        current: Tensor,
+        cnn_latent: Tensor,
+        *,
+        force_open_gate: bool = False,
+        use_bf16: bool = False,
+    ) -> tuple[Tensor, dict[str, Tensor]]:
+        """复用已编码的成对特征，按控制节拍推进 RSSM、迟滞门与动作头。"""
+        mu = self.memory(torch.cat((prop_latent, cnn_latent), dim=-1))
+        var_input = torch.cat((mu.detach(), cnn_latent.detach(), prop_latent.detach()), dim=-1)
+        log_var = self.log_var_head(var_input).float().clamp(self.log_var_min, self.log_var_max)
+        gate_logits, raw_gate, gate = self._compute_gate(prop_latent, log_var, mu, force_open_gate)
+        actor_in = torch.cat((prop_latent, current, gate * mu), dim=-1)
+        with torch.amp.autocast(device_type=current.device.type, enabled=use_bf16, dtype=torch.bfloat16):
+            actions_2b = self.actor(actor_in)
+        orig, mirr = actions_2b.float().chunk(2, dim=0)
+        actions = 0.5 * (orig + self.mirror_action(mirr))
+        return actions, {"mu": mu, "log_var": log_var, "gate_logits": gate_logits, "raw_gate": raw_gate, "gate": gate}
 
     def forward_with_context(
         self,
@@ -281,30 +320,12 @@ class ProofEquivariantRssmStudent(nn.Module):
         use_bf16: bool = False,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """执行 S1 成对 2B 前向，返回群投影动作 [B, 12] 及两支中间上下文 [2B, ...]。"""
-        framed = obs_history.reshape(-1, self.history_length, self.observation_dim)
-        paired_obs = torch.cat((framed, self.mirror_observation(framed)), dim=0)
-        # 观测归一化始终在 FP32 执行，避免累计统计缩放精度损失。
-        normalized = self.normalizer(self.flatten_history(paired_obs).float())
-        current = normalized.index_select(-1, self.current_frame_indices)
+        prop_latent, current = self.encode_proprioception(obs_history, use_bf16=use_bf16)
         paired_depth = torch.cat((depth_image, torch.flip(depth_image, dims=(-1,))), dim=0)
-
         with torch.amp.autocast(device_type=obs_history.device.type, enabled=use_bf16, dtype=torch.bfloat16):
-            prop_latent = self.prop_encoder(normalized)
-            cnn_latent = self.depth_encoder(paired_depth)
-        prop_latent_fp32 = prop_latent.float()
-        cnn_latent_fp32 = cnn_latent.float()
-        # RSSM 记忆、方差与门控保持 FP32，防止长回合隐状态与门控阈值漂移。
-        mu = self.memory(torch.cat((prop_latent_fp32, cnn_latent_fp32), dim=-1))
-        var_input = torch.cat((mu.detach(), cnn_latent_fp32.detach(), prop_latent_fp32.detach()), dim=-1)
-        log_var = self.log_var_head(var_input).float().clamp(self.log_var_min, self.log_var_max)
-        gate_logits, raw_gate, gate = self._compute_gate(prop_latent_fp32, log_var, mu, force_open_gate)
-
-        actor_in = torch.cat((prop_latent_fp32, current, gate * mu), dim=-1)
-        with torch.amp.autocast(device_type=obs_history.device.type, enabled=use_bf16, dtype=torch.bfloat16):
-            actions_2b = self.actor(actor_in)
-        orig, mirr = actions_2b.float().chunk(2, dim=0)
-        actions = 0.5 * (orig + self.mirror_action(mirr))
-        return actions, {"mu": mu, "log_var": log_var, "gate_logits": gate_logits, "raw_gate": raw_gate, "gate": gate}
+            cnn_latent = self.depth_encoder(paired_depth).float()
+        return self.forward_from_features(prop_latent, current, cnn_latent,
+                                          force_open_gate=force_open_gate, use_bf16=use_bf16)
 
     def forward(self, obs_history: Tensor, depth_image: Tensor, *, force_open_gate: bool = False) -> Tensor:
         return self.forward_with_context(obs_history, depth_image, force_open_gate=force_open_gate)[0]

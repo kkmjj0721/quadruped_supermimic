@@ -54,17 +54,21 @@ class Go2DistillAdapter(Go2TransitionAdapter):
             self.device,
             play=play,
         )
+        self.depth_camera.noise_pipeline.set_enabled_env_mask(self._non_parkour_mask())
+        self.last_camera_updated = False
+        self.last_done_ids = torch.empty(0, dtype=torch.long, device=self.device)
 
     def _non_parkour_mask(self) -> Tensor:
         return self.mask_eligible[self.terrain_curriculum.family_ids]
 
     def _reset_rows(self, ids: Tensor) -> None:
         super()._reset_rows(ids)
+        if self.play:
+            self.depth_camera.noise_pipeline.set_enabled_env_mask(self._non_parkour_mask())
         self.depth_camera.reset(
             ids,
             self.robot.data.root_link_pos_w,
             self.robot.data.root_link_quat_w,
-            self._non_parkour_mask(),
         )
 
     def _transition_tensors(self, before, actions, physical, contact_times, raw_truncated, play_commands, episode_sums):
@@ -128,9 +132,10 @@ class Go2DistillAdapter(Go2TransitionAdapter):
             self.terrain_curriculum.control_steps = self.raw_env.common_step_counter
 
         self._state = final.detached_clone()
-        self.depth_camera.update(self.step_dt, self.robot.data.root_link_pos_w, self.robot.data.root_link_quat_w)
+        self.last_camera_updated = self.depth_camera.update(self.step_dt, self.robot.data.root_link_pos_w, self.robot.data.root_link_quat_w)
 
         done_ids = (terminated | truncated).nonzero().flatten()
+        self.last_done_ids = done_ids
         if done_ids.numel():
             self.terrain_curriculum.update(self.raw_env, done_ids, before.command)
         self.terrain_curriculum.advance(before.command, self.robot.data.heading_w, self.step_dt)
@@ -145,12 +150,17 @@ class Go2DistillAdapter(Go2TransitionAdapter):
 
         self.last_metrics = metrics
         self.last_metrics.update(episode_metrics)
-        self.last_metrics.update(terrain_level=self.terrain_curriculum.levels.float().mean())
-        self.last_metrics.update({
-            f"terrain_level/{name}": self.terrain_curriculum.levels[rows].float().mean()
-            for name, rows in self.terrain_family_rows.items()
-        })
         return EnvStep(final, self._state, reward, terminated, truncated)
+
+    def terrain_level_metrics(self) -> dict[str, Tensor]:
+        """按调用时的课程状态统计全局与各地形族等级。"""
+        return {
+            "terrain_level": self.terrain_curriculum.levels.float().mean(),
+            **{
+                f"terrain_level/{name}": self.terrain_curriculum.levels[rows].float().mean()
+                for name, rows in self.terrain_family_rows.items()
+            },
+        }
 
     def get_depth_observation(self) -> tuple[Tensor, Tensor]:
         return self.depth_camera.get_observation()

@@ -41,7 +41,7 @@ class ProofDistillAlgoCfg:
 
     num_steps_per_env: int = 24
     num_learning_epochs: int = 5
-    gradient_length: int = 24  # 须整除 num_steps_per_env * num_learning_epochs
+    gradient_length: int = 24  # 须整除 num_steps_per_env
     learning_rate: float = 1.0e-4
     max_grad_norm: float = 1.0
     use_muon: bool = True
@@ -53,3 +53,5 @@ class ProofDistillAlgoCfg:
     latent_warmup_iterations: int = 500
     use_bf16: bool = True
     storage_depth_fp16: bool = True
+    compile_distill: bool = True
+    compile_backend: str = "inductor"

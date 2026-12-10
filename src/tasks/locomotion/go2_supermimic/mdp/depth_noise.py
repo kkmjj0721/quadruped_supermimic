@@ -30,6 +30,7 @@ class DepthNoisePipeline:
         radius = noise_cfg.blur_kernel // 2
         coords = torch.arange(-radius, radius + 1, device=device, dtype=torch.float32)
         weights = torch.exp(-0.5 * (coords / noise_cfg.blur_sigma).square())
+        self._blur_weights_1d = weights / weights.sum()
         kernel = torch.outer(weights, weights)
         self._blur_kernel = (kernel / kernel.sum()).view(1, 1, noise_cfg.blur_kernel, noise_cfg.blur_kernel).contiguous()
         self._artifact_source = torch.zeros((1, 1, 25, 25), device=device, dtype=torch.float32)
@@ -104,7 +105,14 @@ class DepthNoisePipeline:
         data = depth_m[:, top:depth_m.shape[1] - bottom, left:depth_m.shape[2] - right]
         # 2. 3x3 高斯模糊（reflect 填充）
         pad = cfg.blur_kernel // 2
-        blurred = F.conv2d(F.pad(data.unsqueeze(1), (pad, pad, pad, pad), mode="reflect"), self._blur_kernel).squeeze(1)
+        if data.shape[0] == self.num_envs:
+            blurred = F.conv2d(F.pad(data.unsqueeze(1), (pad, pad, pad, pad), mode="reflect"), self._blur_kernel).squeeze(1)
+        else:
+            padded = F.pad(data.unsqueeze(1), (pad, pad, pad, pad), mode="reflect").squeeze(1)
+            width = data.shape[2]
+            horizontal = sum(self._blur_weights_1d[i] * padded[:, :, i:i + width] for i in range(cfg.blur_kernel))
+            height = data.shape[1]
+            blurred = sum(self._blur_weights_1d[i] * horizontal[:, i:i + height] for i in range(cfg.blur_kernel))
         # 3. 稀疏小块伪影（仅训练/启用随机噪声时施加，与 proof-loco 在归一化前顺序一致）
         if apply_stochastic and not self.play and cfg.sparse_artifact_prob > 0.0:
             blurred = self._apply_sparse_artifacts(blurred)
@@ -153,15 +161,17 @@ class DepthNoisePipeline:
         ).squeeze(1)
 
         batch_ids = coords[:, 0].long()
-        raw_masks = torch.zeros((n, height, width), device=self.device, dtype=torch.float32)
-        raw_masks.index_add_(0, batch_ids, patches)
+        unique_ids, inverse = torch.unique(batch_ids, return_inverse=True)
+        raw_masks = torch.zeros((unique_ids.numel(), height, width), device=self.device, dtype=torch.float32)
+        raw_masks.index_add_(0, inverse, patches)
         final_masks = raw_masks.clamp(0.0, 1.0)
         vals = self._sparse_value_choices[torch.randint(0, self._sparse_value_choices.numel(), (count,), device=self.device)]
         weighted_vals = torch.zeros_like(raw_masks)
-        weighted_vals.index_add_(0, batch_ids, patches * vals[:, None, None])
+        weighted_vals.index_add_(0, inverse, patches * vals[:, None, None])
         has_mask = raw_masks > 0.0
         art_vals = torch.where(has_mask, weighted_vals / torch.where(has_mask, raw_masks, 1.0), 0.0)
-        return data * (1.0 - final_masks) + final_masks * art_vals
+        data[unique_ids] = data[unique_ids] * (1.0 - final_masks) + final_masks * art_vals
+        return data
 
     def _apply_side_masking(self, data: Tensor, env_ids: Tensor) -> Tensor:
         cfg = self.noise_cfg
@@ -205,7 +215,11 @@ class DepthNoisePipeline:
 
         active = enabled & (remaining > 0)
         self.invalid_mask[env_ids] = active
-        self._paint_corruption(data, active, modes, self._enabled_modes)
+        active_ids = active.nonzero().flatten()
+        if active_ids.numel() > 0:
+            selected = data[active_ids]
+            self._paint_corruption(selected, active[active_ids], modes[active_ids], self._enabled_modes)
+            data[active_ids] = selected
 
         next_remaining = torch.where(enabled, (remaining - 1).clamp_min(0), 0)
         self.remaining_steps[env_ids] = next_remaining

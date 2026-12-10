@@ -63,6 +63,8 @@ class DistillTrainConfig:
     """覆盖 CUDA BF16 混合精度开关（默认 True，CPU 运行时自动关闭）。"""
     use_muon: bool | None = None
     """覆盖 Muon+AdamW 优化器开关（默认 True）。"""
+    compile_distill: bool | None = None
+    """覆盖固定形状蒸馏编译；--no-compile-distill 可无值关闭。"""
     resume: Path | None = None
     """从已有学生检查点恢复（proof_depth_student_v1）。"""
     continue_run: bool = False
@@ -110,6 +112,7 @@ def _resolve_distill_cfg(args: DistillTrainConfig) -> tuple[Go2ProofDistillCfg, 
         ("learning_rate", args.learning_rate),
         ("use_bf16", args.use_bf16),
         ("use_muon", args.use_muon),
+        ("compile_distill", args.compile_distill),
     ):
         if value is not None:
             setattr(cfg.distill, attr, value)
@@ -166,6 +169,8 @@ def launch_distillation(task_id: str, args: DistillTrainConfig) -> Path:
         configure_compile_cache()
         configure_cuda_libdevice()
     configure_torch_backends()
+    # 稀疏重置使CNN批量逐轮变化，关闭前反向的首次形状搜索。
+    torch.backends.cudnn.benchmark = False
     torch.manual_seed(cfg.env.seed)
 
     log_root = (Path(args.log_root).expanduser() / args.experiment_name).resolve()
@@ -196,6 +201,7 @@ def launch_distillation(task_id: str, args: DistillTrainConfig) -> Path:
         height_latent_dim=teacher.height_latent_dim,
         device=device,
         depth_fp16=algo_cfg.storage_depth_fp16,
+        use_bf16=algo_cfg.use_bf16 and device.type == "cuda",
     )
     distiller = ProofDistiller(student, teacher, storage, algo_cfg)
 
@@ -255,25 +261,29 @@ def launch_distillation(task_id: str, args: DistillTrainConfig) -> Path:
 
         while iteration < target_iterations:
             iter_start = time.perf_counter()
-            failures = 0
-            timeouts = 0
+            failures = torch.zeros((), device=device)
+            timeouts = torch.zeros((), device=device)
             task_sums: dict[str, torch.Tensor] = {}
             task_counts: dict[str, int] = {}
 
             distiller.rollout_start_state = student.get_recurrent_state()
-            for _ in range(steps_per_env):
+            for step_idx in range(steps_per_env):
+                camera_updated = step_idx == 0 or env.last_camera_updated
+                prev_done_ids = None if step_idx == 0 else env.last_done_ids
                 obs_flat = history.flatten(1)
                 heightmap = env.task.actor_heightmap(state)
                 depth_image, depth_valid_mask = env.get_depth_observation()
                 exec_actions, t_actions, t_latent_2b = distiller.act_and_record(
-                    obs_flat, heightmap, depth_image, depth_valid_mask
+                    obs_flat, heightmap, depth_image, depth_valid_mask,
+                    camera_updated=camera_updated, reset_env_ids=prev_done_ids,
                 )
                 result = env.step(exec_actions)
                 done = result.terminated | result.truncated
-                distiller.record_step(obs_flat, depth_image, depth_valid_mask, t_actions, t_latent_2b, done)
+                distiller.record_step(obs_flat, depth_image, depth_valid_mask, t_actions, t_latent_2b, done,
+                                      camera_updated=camera_updated)
 
-                failures += int(result.terminated.sum().item())
-                timeouts += int(result.truncated.sum().item())
+                failures += result.terminated.sum()
+                timeouts += result.truncated.sum()
                 for key, value in env.last_metrics.items():
                     t_val = value.detach().float()
                     if key in task_sums:
@@ -286,8 +296,7 @@ def launch_distillation(task_id: str, args: DistillTrainConfig) -> Path:
                 state = result.next_state
                 next_frame = env.task.observe(state, noisy=True)
                 history = append_history(history, next_frame)
-                if done.any():
-                    history[done] = next_frame[done].unsqueeze(1).expand(-1, history.shape[1], -1)
+                history = torch.where(done[:, None, None], next_frame.unsqueeze(1), history)
 
             collect_seconds = time.perf_counter() - iter_start
             learn_start = time.perf_counter()
@@ -298,8 +307,8 @@ def launch_distillation(task_id: str, args: DistillTrainConfig) -> Path:
 
             metrics = {
                 **update_metrics,
-                "episode/failures": float(failures),
-                "episode/timeouts": float(timeouts),
+                "episode/failures": failures.item(),
+                "episode/timeouts": timeouts.item(),
                 "timing/collection_seconds": collect_seconds,
                 "timing/learning_seconds": learn_seconds,
                 "timing/iteration_seconds": iter_seconds,
@@ -307,6 +316,8 @@ def launch_distillation(task_id: str, args: DistillTrainConfig) -> Path:
             }
             for key, value in task_sums.items():
                 metrics[f"task/{key}"] = (value / task_counts[key]).item()
+            for key, value in env.terrain_level_metrics().items():
+                metrics[f"task/{key}"] = value.item()
             for tag, val in metrics.items():
                 writer.add_scalar(tag, val, iteration)
 
@@ -328,5 +339,9 @@ def launch_distillation(task_id: str, args: DistillTrainConfig) -> Path:
 
 def distill_train_main(task_id: str, arguments: list[str]) -> None:
     """解析蒸馏 CLI 参数并启动训练。"""
+    # 关闭编译的无值别名沿用原带值参数，其余布尔参数保持 MjLab 语法。
+    arguments = [part for argument in arguments for part in (
+        ("--compile-distill", "False") if argument == "--no-compile-distill" else (argument,)
+    )]
     args = tyro.cli(DistillTrainConfig, args=arguments, prog=f"{sys.argv[0]} {task_id}", config=mjlab.TYRO_FLAGS)
     launch_distillation(task_id, args)
