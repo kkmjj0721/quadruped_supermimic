@@ -10,7 +10,7 @@ import trimesh
 
 
 def mesh_stepping_stones_terrain(difficulty, cfg):
-    """纵向平台按名义节距取整并同奇偶居中，横向独立取至少目标宽度的最少排。"""
+    """纵向平台按名义节距取整并同奇偶居中，左右各一列桩，出生点对准列间中线。"""
     level = int(np.floor(difficulty * cfg.num_levels))
     tile_seed = (cfg.seed * 6364136223846793005 + cfg.column * 1000003 + level * 10007) % 2**32
     rng = np.random.default_rng(np.random.RandomState(tile_seed).randint(2**31))
@@ -24,10 +24,12 @@ def mesh_stepping_stones_terrain(difficulty, cfg):
     platform_cells += (count_x - platform_cells) % 2
     pitch_x = cfg.size[0] / count_x
     scale = pitch_x / (side + gap_x)
-    side, gap_x, gap_y, shift = side * scale, gap_x * scale, gap_y * scale, shift * scale
+    side, gap_y, shift = side * scale, gap_y * scale, shift * scale
     pitch_y = side + gap_y
-    across = int(np.ceil((cfg.platform_width + gap_y) / pitch_y))
-    half_x, half_y = (platform_cells * pitch_x - gap_x) / 2, (across * pitch_y - gap_y) / 2
+    # 交错时左右列各偏移四分之一节距，按较近的首桩确定平台边缘。
+    lane_offset = pitch_x / 4 if cfg.staggered else 0.0
+    first_distance = (platform_cells + 1) * pitch_x / 2 - lane_offset
+    half_x, half_y = first_distance - side / 2 - cfg.platform_gap, side + gap_y / 2
     first = (count_x - platform_cells) // 2
     last = first + platform_cells - 1
     cx, cy = np.asarray(cfg.size) / 2
@@ -36,20 +38,14 @@ def mesh_stepping_stones_terrain(difficulty, cfg):
     for i in range(count_x):
         if first <= i <= last:
             continue
-        for j in range(across):
-            x = (i + 0.5) * pitch_x + rng.uniform(-shift, shift)
-            if cfg.staggered:
-                x += (0.25 if j % 2 else -0.25) * pitch_x
-            y = cy + (j - (across - 1) / 2) * pitch_y
-            # 边排不作横移，使完整方桩外缘与出生平台严格等宽。
-            if 0 < j < across - 1:
-                y += rng.uniform(-shift, shift)
+        # 首排保留列间错位，取消随机位移，采样顺序不变。
+        jitter = 0.0 if i in (first - 1, last + 1) else shift
+        for direction in (-1, 1):
+            x = (i + 0.5) * pitch_x + rng.uniform(-jitter, jitter) + direction * lane_offset
+            y = cy + direction * pitch_y / 2
             top = rng.uniform(-height, height)
-            # 交错改变候选桩的占地区域；仅生成地块内且不占用中央平台的完整方桩。
-            if cfg.staggered and not (
-                side / 2 <= x <= cfg.size[0] - side / 2
-                and (x + side / 2 <= cx - half_x or x - side / 2 >= cx + half_x)
-            ):
+            # 交错后只保留地块边界内的完整方桩。
+            if cfg.staggered and not (side / 2 <= x <= cfg.size[0] - side / 2):
                 continue
             rectangles.append((x - side / 2, x + side / 2, y - side / 2, y + side / 2, floor, top))
     meshes = [trimesh.creation.box((x1 - x0, y1 - y0, z1 - z0),

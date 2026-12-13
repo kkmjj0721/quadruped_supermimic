@@ -20,7 +20,7 @@ from src.assets.robots.go2.go2_reference import get_reference_go2_robot_cfg
 from src.config.go2.go2_reference_supermimic_config import Go2ReferenceCfg
 
 from .mdp.state_spec import FOOT_NAMES
-from .mdp.parkour import reset_parkour_joints
+from .mdp.parkour import ResetParkourRoot, reset_parkour_joints
 from .mdp.terrains import TerrainMap
 
 
@@ -71,7 +71,7 @@ def make_go2_supermimic_env_cfg(
 
     # ---------- 重置事件 ----------
 
-    # 只使用MjLab环境层的通用重置原语；任务课程与记忆重置由adapter协调。
+    # 任务课程与记忆重置由adapter协调。
     events = {
         "reset_root": EventTermCfg(
             func=envs_mdp.reset_root_state_uniform,
@@ -89,6 +89,10 @@ def make_go2_supermimic_env_cfg(
         ),
     }
     if cfg.terrain.mode == "parkour":
+        events["reset_root"] = EventTermCfg(
+            func=ResetParkourRoot, mode="reset",
+            params={**cfg.reset.base_offset, "family_names": terrain_map.family_names},
+        )
         events["reset_joints"] = EventTermCfg(
             func=reset_parkour_joints, mode="reset",
             params={"asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
