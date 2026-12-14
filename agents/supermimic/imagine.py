@@ -52,7 +52,7 @@ class Imagination:
         self._return_kernel = (compile_kernel(self._lambda_returns, config.compile_backend)
                                if config.compile_imagination else self._lambda_returns)
 
-    def _step(self, state: TaskState, history: Tensor, ground_z: Tensor, foot_yaw: Tensor):
+    def _step(self, state: TaskState, history: Tensor, ground_z: Tensor, foot_yaw: Tensor, weights):
         heightmap = self.task.actor_heightmap_from_ground(state, ground_z)
         feet_height = self.task.feet_height_from_kinematics(state.physical, ground_z, foot_yaw)
         action, velocity = self.actor.action_and_velocity(history, heightmap, self.task.actor_mask(state))
@@ -61,10 +61,11 @@ class Imagination:
         with torch.no_grad():
             features = self.task.privileged_from_features(state, heightmap, feet_height.detach())
         inputs = self.task.model_input_from_features(state, action, heightmap, feet_height)
-        delta = self.model.predict_delta(inputs)
+        normalized = self.model.input_norm(inputs)
+        delta = self.model.predict_normalized(normalized, weights)
         physical, next_ground_z, next_foot_yaw, kinematics = self.task.integrate_imagination(state, delta, ground_z)
         predicted = self.task.advance(state, action, physical)
-        event_probability = self.event_head(self.model.input_norm(inputs)).sigmoid()
+        event_probability = self.event_head(normalized).sigmoid()
         failure = self.task.imagined_failure_from_ground(predicted, event_probability, next_ground_z)
         reward = self.task.reward_from_kinematics(state, action, predicted, failure, kinematics)
         frame = self.task.observe(predicted, noisy=True)
@@ -76,7 +77,7 @@ class Imagination:
         endpoint = self.task.privileged_from_features(state, heightmap, feet_height)
         return endpoint, self.critic(endpoint)
 
-    def rollout(self, seed) -> ImaginedData:
+    def rollout(self, seed, weights) -> ImaginedData:
         cfg = self.config
         state, history = seed.state, seed.history
         ground_z, foot_yaw = self.task.prepare_imagination(state)
@@ -85,7 +86,8 @@ class Imagination:
         rewards, failures, features, survivals = [], [], [], []
         for step in range(cfg.horizon):
             survivals.append(survival)
-            state, history, reward, failure, feature, ground_z, foot_yaw, velocity = self.step(state, history, ground_z, foot_yaw)
+            state, history, reward, failure, feature, ground_z, foot_yaw, velocity = self.step(
+                state, history, ground_z, foot_yaw, weights)
             if step == 0:
                 initial_velocity = velocity
             discounted = discounted + cfg.gamma ** step * survival * reward

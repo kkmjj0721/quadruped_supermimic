@@ -93,8 +93,20 @@ class WorldModel(nn.Module):
 
     def predict_delta(self, inputs: Tensor) -> Tensor:
         """网络残差与任务推进分开，监督可直接消费广义状态。"""
-        normalized = self.input_norm(inputs)
-        if self.use_bf16:
+        return self.predict_normalized(self.input_norm(inputs))
+
+    def frozen_weights(self) -> dict[str, Tensor]:
+        """仅转换每组 Linear／LayerNorm／SiLU 的首层和末端 Linear，保留归一化参数精度。"""
+        return {f"{index}.{name}": parameter.bfloat16()
+                for index in range(0, len(self.net), 3)
+                for name, parameter in self.net[index].named_parameters()}
+
+    def predict_normalized(self, normalized: Tensor, weights: dict[str, Tensor] | None = None) -> Tensor:
+        if weights is not None:
+            with torch.autocast(normalized.device.type, dtype=torch.bfloat16, cache_enabled=False):
+                network_delta = torch.func.functional_call(self.net, weights, normalized, tie_weights=False)
+            network_delta = network_delta.float()
+        elif self.use_bf16:
             with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
                 network_delta = self.net(normalized)
             network_delta = network_delta.float()

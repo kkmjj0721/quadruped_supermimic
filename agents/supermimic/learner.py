@@ -183,11 +183,13 @@ class Learner:
                 "imagination/discounted_reward", "imagination/bootstrap", "imagination/reward")}
             velocity_mse_axes = seed.history.new_zeros(3)
             with frozen(self.model, self.critic, self.event_head):
+                # 转换在策略图内执行，每次重放读取本轮监督后的参数，所有微批和想象步共用。
+                weights = self.model.frozen_weights() if self.model.use_bf16 else None
                 for start in range(0, batch, self.execution.imag_microbatch):
                     end = min(start + self.execution.imag_microbatch, batch)
                     weight = (end - start) / batch
                     part = seed.index(slice(start, end))
-                    data = self.imagination.rollout(part)
+                    data = self.imagination.rollout(part, weights)
                     targets = self.imagination.lambda_returns(data)
                     control_loss = -data.objective.mean()
                     velocity = data.initial_velocity if self.execution.actor_bf16 else self.actor.encode(part.history)[1]
@@ -208,6 +210,7 @@ class Learner:
                     for name, value in values.items():
                         metrics[name] = metrics[name] + value * weight
                     del data, targets, loss, control_loss, velocity_loss, velocity_error, velocity, target_velocity, values, part
+                del weights
                 metrics["velocity_rmse"] = velocity_mse_axes.mean().sqrt()
                 for axis, value in zip(("x", "y", "z"), velocity_mse_axes.sqrt()):
                     metrics[f"velocity_rmse_{axis}"] = value
